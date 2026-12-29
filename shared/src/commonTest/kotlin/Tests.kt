@@ -14,6 +14,12 @@ class Tests {
         assertTrue(Graphics.environment("unknown", false) { -1 }.isEmpty())
         assertTrue(Graphics.environment("SM8550", false) { 0 }.isEmpty())
         assertEquals(mapOf("FD_DEV_FEATURES" to "enable_tp_ubwc_flag_hint=1"), Graphics.environment("SM8550", false) { 1 })
+        val s = Settings()
+        assertEquals("auto", s[Settings.GPU])
+        s[Settings.GPU] = "android"
+        assertEquals("android", Settings(s.toString())[Settings.GPU])
+        s[Settings.GPU] = "panvk"
+        assertEquals("panvk", Settings(s.toString())[Settings.GPU])
     }
 
     @Test fun glow() {

@@ -70,11 +70,31 @@ static bool layer(Tx*t,u32 i,const DLayer&d,int*fence){
   }
   return true;
 }
-// The picture goes to Android only when the GPU has finished it: with the fence alone the panel showed pictures that were still being drawn (flicker that no recording shows).
-static void show(DMsg&m,int*fds,int nf,bool strict,u64 epoch,DTimeline*timeline){
+static void*(*hint_mgr)(); static void*(*hint_create)(void*,const int*,size_t,long);
+static int(*hint_report)(void*,long); static int(*hint_update)(void*,long); static void(*hint_close)(void*);
+static int beat_tid; static u64 frame_vsync;
+static bool hint_load(){
+  static int ok=-1;
+  if(ok<0){
+    if(void*l=dlopen("libandroid.so",2)){
+      hint_mgr=(decltype(hint_mgr))dlsym(l,"APerformanceHint_getManager");
+      hint_create=(decltype(hint_create))dlsym(l,"APerformanceHint_createSession");
+      hint_report=(decltype(hint_report))dlsym(l,"APerformanceHint_reportActualWorkDuration");
+      hint_update=(decltype(hint_update))dlsym(l,"APerformanceHint_updateTargetWorkDuration");
+      hint_close=(decltype(hint_close))dlsym(l,"APerformanceHint_closeSession");
+    }
+    ok=hint_mgr&&hint_create&&hint_report&&hint_close?1:0;
+    LOG("ADPF hint: %s",ok?"ready":"not available");
+  }
+  return ok==1;
+}
+// The picture goes to Android only when the GPU has finished it under PanVK; with the native Vulkan bridge timeline the acquire fence is handed straight to SurfaceControl.
+static void show(DMsg&m,int*fds,int nf,bool strict,u64 epoch,DTimeline*timeline,void*hint_sess,u64*hint_target){
+  timespec ts0; clock_gettime(1,&ts0); u64 t0=(u64)ts0.s*1000000000+(u64)ts0.n;
+  u64 vs=__atomic_exchange_n(&frame_vsync,0,__ATOMIC_ACQ_REL);
   int pending=-1;
   if(timeline){ pending=timeline->enqueue(timeline,m.seq); if(pending<0){ for(int i=0;i<nf;i++)close(fds[i]); tell(D_FAILED,m.seq,epoch); return; } tell(D_PENDING,m.seq,epoch,pending); }
-  for(int i=0;i<nf;i++){ pollfd q={fds[i],1,0}; int r; do r=poll(&q,1,1000); while(r<0&&*__errno()==4); }
+  if(!timeline)for(int i=0;i<nf;i++){ pollfd q={fds[i],1,0}; int r; do r=poll(&q,1,1000); while(r<0&&*__errno()==4); }
   if(pace&&pace*2<=HZ){ static u64 before; timespec x; clock_gettime(1,&x); u64 at=(u64)x.s*1000000000+(u64)x.n,next=before+1000000000/(u32)pace; if(next>at&&next-at<100000000){ usleep((u32)((next-at)/1000)); at=next; } before=at; } // small, in the app's pages: HarmonyOS waits with the next picture until this one was taken
   sl.lock(); if(!visible||!root){ sl.unlock(); for(int i=0;i<nf;i++)close(fds[i]); bool ok=!timeline||timeline->release(timeline,m.seq,true); tell(ok?D_DONE:D_FAILED,m.seq,epoch); return; }
   Tx*t=ASurfaceTransaction_create(); Flight*f=new Flight; f->seq=m.seq; f->epoch=epoch; f->strict=strict; f->timeline=timeline; bool used[D_MAXL+1]={}; if(m.n>D_MAXL)m.n=D_MAXL; if(!frames++)LOG("first picture: %u layers",m.n); { timespec x; clock_gettime(1,&x); __atomic_store_n(&pulse,((u64)x.s*1000000+(u64)x.n/1000)<<20|(frames&0xfffff),__ATOMIC_RELAXED); } now_n=m.n; memcpy(now_l,m.l,m.n*sizeof(DLayer));
@@ -92,7 +112,16 @@ static void show(DMsg&m,int*fds,int nf,bool strict,u64 epoch,DTimeline*timeline)
   if(wait_ns>0&&wait_ns<50000000ull){ sl.unlock(); usleep((u32)(wait_ns/1000)); sl.lock(); }
   u64 req=displayQueue.requested(desired);
   if(req)ASurfaceTransaction_setDesiredPresentTime(t,(long)req);
-  ASurfaceTransaction_setOnComplete(t,f,complete); ASurfaceTransaction_apply(t); ASurfaceTransaction_delete(t); sl.unlock(); for(int i=0;i<nf;i++)if(fds[i]>=0)close(fds[i]); }
+  ASurfaceTransaction_setOnComplete(t,f,complete); ASurfaceTransaction_apply(t); ASurfaceTransaction_delete(t); sl.unlock();
+  if(hint_sess){
+    timespec ts1; clock_gettime(1,&ts1); u64 t1=(u64)ts1.s*1000000000+(u64)ts1.n;
+    u64 want=1000000000ull/(u32)(pace?pace:HZ);
+    if(hint_target&&*hint_target!=want&&hint_update){ *hint_target=want; hint_update(hint_sess,(long)want); }
+    u64 work=t1>t0?t1-t0:1000000ull;
+    if(vs&&t1>vs&&t1-vs<80000000ull&&t1-vs>work)work=t1-vs;
+    hint_report(hint_sess,(long)work);
+  }
+  for(int i=0;i<nf;i++)if(fds[i]>=0)close(fds[i]); }
 // A new surface shows at once what the last one showed: HarmonyOS itself draws again only when something changes.
 static void again(){ Tx*t=ASurfaceTransaction_create(); ASurfaceTransaction_setCrop(t,root,viewport.place({0,0,W,H}));
   for(u32 i=0;i<now_n;i++)layer(t,i,now_l[i],nullptr);
@@ -108,10 +137,10 @@ static void refit(){ Tx*t=ASurfaceTransaction_create(); ASurfaceTransaction_setC
   }
   ASurfaceTransaction_apply(t); ASurfaceTransaction_delete(t); }
 static bool unseen; // while HarmonyOS starts it is told to draw, slowly, though no surface is there: without the beat its start stands still at the first picture
-static void beat(u64 t,void*c){ AChoreographer_postFrameCallback64(c,beat,c); u64 d=t-beat_at; if(d>4000000&&d<45000000)__atomic_store_n(&beat_len,d,__ATOMIC_RELAXED); __atomic_store_n(&beat_at,t,__ATOMIC_RELAXED); static u32 turn; u32 per=(u32)((1000000000+beat_len/2)/beat_len),slow=visible?(u32)pace:30,every=slow&&per>slow?per/slow:1; if((visible||unseen)&&++turn%every==0)tell(D_VSYNC,t); }
+static void beat(u64 t,void*c){ AChoreographer_postFrameCallback64(c,beat,c); u64 d=t-beat_at; if(d>4000000&&d<45000000)__atomic_store_n(&beat_len,d,__ATOMIC_RELAXED); __atomic_store_n(&beat_at,t,__ATOMIC_RELAXED); static u32 turn; u32 per=(u32)((1000000000+beat_len/2)/beat_len),slow=visible?(u32)pace:30,every=slow&&per>slow?per/slow:1; if((visible||unseen)&&++turn%every==0){ if(visible&&!__atomic_load_n(&frame_vsync,__ATOMIC_RELAXED))__atomic_store_n(&frame_vsync,t,__ATOMIC_RELEASE); tell(D_VSYNC,t); } }
 // Hardly any work, but the picture waits for it: like Android's own display threads (nice -8)
 static void quick(){ syscall(140,0,0,-8); }
-static void*beats(void*){ quick(); ALooper_prepare(0); void*c=AChoreographer_getInstance(); AChoreographer_postFrameCallback64(c,beat,c); for(;;)ALooper_pollOnce(-1,nullptr,nullptr,nullptr); return nullptr; }
+static void*beats(void*){ quick(); __atomic_store_n(&beat_tid,(int)syscall(178),__ATOMIC_RELEASE); ALooper_prepare(0); void*c=AChoreographer_getInstance(); AChoreographer_postFrameCallback64(c,beat,c); for(;;)ALooper_pollOnce(-1,nullptr,nullptr,nullptr); return nullptr; }
 // ---- those who ask ----
 // Of the files of a buffer the one that is the picture's memory. Qualcomm's allocator has it first, MediaTek's behind two of its own (gralloc_extra and what it knows of the buffer)
 static int pixels(const NH*h){ for(int i=0;h&&i<h->numFds;i++){ char p[40],l[24]; snprintf(p,sizeof p,"/proc/self/fd/%d",h->data[i]); ssize_t n=readlink(p,l,sizeof l); if((n>=7&&!memcmp(l,"/dmabuf",7))||(n>=17&&!memcmp(l,"anon_inode:dmabuf",17)))return h->data[i]; } return h&&h->numFds>0?h->data[0]:-1; }
@@ -145,8 +174,8 @@ static void vib_serve(int s){ __atomic_add_fetch(&vib_conns,1,__ATOMIC_ACQ_REL);
 // how bright HarmonyOS wants the panel; -1 when it has ended
 static const int LF=eventfd(0,02000000); static int lit_n=-1; static void lit(int n){ __atomic_store_n(&lit_n,n,__ATOMIC_RELEASE); u64 o=1; write(LF,&o,8); }
 static void*vkspawn_lib(){ static void*l=nullptr; static bool tried=false; if(!tried){ tried=true; l=dlopen("libandroidvkspawn.so",2); if(!l)LOG("Android Vulkan bridge: %s",dlerror()); } return l; }
-static void*serve(void*p){ int s=(int)(long)p; DMsg*m=new DMsg; Snd*snd=nullptr; int fds[D_MAXL+1]; bool strict=false; u64 epoch=0; DTimeline*timeline=nullptr; for(;;){ int n=get(s,*m,fds,D_MAXL+1); if(n<0)break; if(m->type==D_ALLOC)alloc(s,*m); else if(m->type==D_PLAIN)plain(s,*m); else if(m->type==D_POWER){ if(m->n&&!off)let_go(__atomic_exchange_n(&slept,hold(),__ATOMIC_ACQ_REL)); off=m->n!=0; LOG("HarmonyOS' screen: %s",off?"off":"on"); } else if(m->type==D_LIGHT)lit((int)m->n); else if(m->type==D_AUDIO||m->type==D_MIC){ sound_end(snd); snd=sound(s,*m); } else if(m->type==D_CAMERA){ static void(*go)(int); if(!go)if(void*l=dlopen("libcam.so",2))go=(void(*)(int))dlsym(l,"cam_serve"); for(int i=0;i<n;i++)close(fds[i]); if(go)go(s); break; } else if(m->type==D_VIBRATOR){ for(int i=0;i<n;i++)close(fds[i]); vib_serve(s); break; } else if(m->type==D_VULKAN){ static void(*go)(int,u64); if(!go)if(void*l=vkspawn_lib())go=(void(*)(int,u64))dlsym(l,"android_vk_spawn"); for(int i=0;i<n;i++)close(fds[i]); if(go)go(s,m->seq); break; } else if(m->type==D_VIDEO){ video(s,*m,n?fds[0]:-1); for(int i=0;i<n;i++)close(fds[i]); break; } else if(m->type==D_FREE)buf_drop(m->seq,0,true); else if(m->type==D_SHOW){ show(*m,fds,n,strict,epoch,timeline); continue; } else if(m->type==D_DISPLAY){ while(!W)usleep(20000); u32 want=m->n; strict=want>=1; if(want==2){ static DTimeline*(*mk)(); if(!mk)if(void*l=vkspawn_lib())mk=(DTimeline*(*)())dlsym(l,"android_vk_timeline"); if(mk)timeline=mk(); } m->type=D_HELLO; m->w=W; m->h=H; m->hz=HZ; m->dpi=DPI; m->n=timeline?2:(strict?1:0); put(s,*m,D_HEAD,-1); quick(); cl.lock(); comp=s; epoch=++comp_epoch; cl.unlock(); LOG("display driver connected: %dx%d %d Hz (mode %u)",W,H,HZ,m->n); } for(int i=0;i<n;i++)close(fds[i]); }
-  cl.lock(); if(comp==s){ comp=-1; ++comp_epoch; } cl.unlock(); if(timeline)timeline->detach(timeline); sound_end(snd); close(s); delete m; return nullptr; }
+static void*serve(void*p){ int s=(int)(long)p; DMsg*m=new DMsg; Snd*snd=nullptr; int fds[D_MAXL+1]; bool strict=false; u64 epoch=0; DTimeline*timeline=nullptr; void*hint_sess=nullptr; u64 hint_target=0; for(;;){ int n=get(s,*m,fds,D_MAXL+1); if(n<0)break; if(m->type==D_ALLOC)alloc(s,*m); else if(m->type==D_PLAIN)plain(s,*m); else if(m->type==D_POWER){ if(m->n&&!off)let_go(__atomic_exchange_n(&slept,hold(),__ATOMIC_ACQ_REL)); off=m->n!=0; LOG("HarmonyOS' screen: %s",off?"off":"on"); } else if(m->type==D_LIGHT)lit((int)m->n); else if(m->type==D_AUDIO||m->type==D_MIC){ sound_end(snd); snd=sound(s,*m); } else if(m->type==D_CAMERA){ static void(*go)(int); if(!go)if(void*l=dlopen("libcam.so",2))go=(void(*)(int))dlsym(l,"cam_serve"); for(int i=0;i<n;i++)close(fds[i]); if(go)go(s); break; } else if(m->type==D_VIBRATOR){ for(int i=0;i<n;i++)close(fds[i]); vib_serve(s); break; } else if(m->type==D_VULKAN){ static void(*go)(int,u64); if(!go)if(void*l=vkspawn_lib())go=(void(*)(int,u64))dlsym(l,"android_vk_spawn"); for(int i=0;i<n;i++)close(fds[i]); if(go)go(s,m->seq); break; } else if(m->type==D_VIDEO){ video(s,*m,n?fds[0]:-1); for(int i=0;i<n;i++)close(fds[i]); break; } else if(m->type==D_FREE)buf_drop(m->seq,0,true); else if(m->type==D_SHOW){ show(*m,fds,n,strict,epoch,timeline,hint_sess,&hint_target); continue; } else if(m->type==D_DISPLAY){ while(!W)usleep(20000); u32 want=m->n; strict=want>=1; if(want==2){ static DTimeline*(*mk)(); if(!mk)if(void*l=vkspawn_lib())mk=(DTimeline*(*)())dlsym(l,"android_vk_timeline"); if(mk)timeline=mk(); } m->type=D_HELLO; m->w=W; m->h=H; m->hz=HZ; m->dpi=DPI; m->n=timeline?2:(strict?1:0); put(s,*m,D_HEAD,-1); quick(); if(!hint_sess&&hint_load()){ void*mgr=hint_mgr(); if(mgr){ int tids[2]={(int)syscall(178),__atomic_load_n(&beat_tid,__ATOMIC_ACQUIRE)}; size_t nt=tids[1]?2:1; hint_target=1000000000ull/(u32)(pace?pace:HZ); hint_sess=hint_create(mgr,tids,nt,(long)hint_target); LOG("ADPF session: %s (target %llu ns, %u threads)",hint_sess?"active":"failed",(unsigned long long)hint_target,(u32)nt); } } cl.lock(); comp=s; epoch=++comp_epoch; cl.unlock(); LOG("display driver connected: %dx%d %d Hz (mode %u)",W,H,HZ,m->n); } for(int i=0;i<n;i++)close(fds[i]); }
+  cl.lock(); if(comp==s){ comp=-1; ++comp_epoch; } cl.unlock(); if(hint_sess&&hint_close)hint_close(hint_sess); if(timeline)timeline->detach(timeline); sound_end(snd); close(s); delete m; return nullptr; }
 static void*door(void*p){ int l=(int)(long)p; for(;;){ int s=accept4(l,nullptr,nullptr,02000000); if(s<0){ usleep(10000); continue; } u32 who[3]={0,~0u,0},n=12; getsockopt(s,1,17,who,&n); long t; if(who[1]!=getuid()||pthread_create(&t,nullptr,serve,(void*)(long)s))close(s); } return nullptr; }
 // the address: the one the runtime makes of MSHDISP (runtime/sys.cc, sun()), with the number of this run of HarmonyOS in it
 J int Java_moe_n4tsu_ash_Main_listen(void*,void*,long magic){ static int l=-1; static bool on; int old=l; l=socket(1,5|02000000,0); struct{ unsigned short fam; char p[108]; }a; memset(&a,0,sizeof a); a.fam=1; a.p[1]='m'; for(int i=0;i<8;i++)a.p[2+i]="0123456789abcdef"[(u64)magic>>(60-4*i)&15]; size_t k=strlen(MSHDISP); memcpy(a.p+10,MSHDISP,k); if(bind(l,&a,(u32)(2+10+k))||listen(l,64)){ int e=*__errno(); LOG("listen: %d",e); return e; } (void)old; long t; pthread_create(&t,nullptr,door,(void*)(long)l); if(!on){ on=true; pthread_create(&t,nullptr,beats,nullptr); } return 0; }

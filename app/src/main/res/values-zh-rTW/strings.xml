@@ -467,6 +467,9 @@
     <string name="less">適中</string>
     <string name="least">輕量</string>
     <string name="as_the_model">機型預設</string>
+    <string name="gpu_driver">GPU驅動</string>
+    <string name="gpu_auto">自動</string>
+    <string name="gpu_android">Android原生驅動（橋接）</string>
     <string name="bright_parts_of_photos_and">以真實亮度顯示相片與影片的亮部（實驗中）</string>
     <string name="keep_the_screen_on">保持螢幕開啟</string>
     <string name="devices">相機、麥克風、音量</string>

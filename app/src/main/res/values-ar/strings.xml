@@ -491,6 +491,9 @@
     <string name="less">أقل</string>
     <string name="least">الأقل</string>
     <string name="as_the_model">كما في الطراز</string>
+    <string name="gpu_driver">برنامج تشغيل GPU</string>
+    <string name="gpu_auto">تلقائي</string>
+    <string name="gpu_android">مشغّل Android (جسر)</string>
     <string name="bright_parts_of_photos_and">إبراز الأجزاء المضيئة في الصور والفيديو (تجريبي)</string>
     <string name="keep_the_screen_on">إبقاء الشاشة مضاءة</string>
     <string name="devices">الأجهزة</string>

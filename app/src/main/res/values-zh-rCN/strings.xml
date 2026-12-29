@@ -489,6 +489,9 @@
     <string name="less">适中</string>
     <string name="least">轻量</string>
     <string name="as_the_model">机型默认</string>
+    <string name="gpu_driver">GPU驱动</string>
+    <string name="gpu_auto">自动</string>
+    <string name="gpu_android">Android原生驱动（桥接）</string>
     <string name="bright_parts_of_photos_and">以真实亮度显示照片和视频的高光部分（试验中）</string>
     <string name="keep_the_screen_on">保持屏幕常亮</string>
     <string name="pip_short">画中画</string>
