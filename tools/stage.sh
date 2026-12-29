@@ -9,6 +9,7 @@ M2=; [ $2 = phone ] || M2='/chip_prod/etc/init/CameraDaemon.cfg /chip_prod/etc/i
 # the drivers (drivers/build.sh); Turnip and OpenGL ES (drivers/mesa/mesa.sh), PanVK (drivers/mali/mali.sh), Android Vulkan bridge (drivers/vkbridge/build.sh)
 mkdir -p $V/bin $V/lib64/passthrough/indirect $V/lib64/chipsetsdk $V/etc/vulkan/icd.d; cp $O/hdfload $O/msh_zone $O/msh_follow $V/bin/; cp -R $O/vendor/lib64/* $V/lib64/; cp $O/vulkan.tu.so $O/vulkan.mali.so $O/vulkan.android.so $V/lib64/passthrough/
 for f in $O/gles/*_impl.so $O/gles/libgallium*.so; do cp $f $V/lib64/passthrough/; ln -sf ../passthrough/${f##*/} $V/lib64/chipsetsdk/; done
+ln -sf ../passthrough/libOpenCL_impl.so $V/lib64/chipsetsdk/
 printf '{"file_format_version":"1.0","ICD":{"library_path":"/vendor/lib64/passthrough/vulkan.msh.so","api_version":"1.3.231"}}\n' > $V/etc/vulkan/icd.d/vulkan_driver_v2$([ $2 = phone ] && echo 00 || echo 10).json
 # the security chip as software (chip/)
 cp $O/chip/libpin_auth_interface_service_3.0.z.so $O/chip/libuser_auth_interface_service_4.1.z.so $V/lib64/; cp $O/chip/libhuks_ca_hdi.z.so $V/lib64/passthrough/indirect/

@@ -13,6 +13,9 @@ To find your GPU: Android's settings name the chip under "About phone", and Droi
 | GPU | Phone | What works | Not tried yet |
 |---|---|---|---|
 | **Immortalis-G925 MC12** | **Xiaomi 15T Pro**, Dimensity 9400+, 12 GB, Android 17, kernel 6.6 | Start, setup guide, lock screen, home screen, settings, sound of the start | Browser, camera, films, a long run |
+| **Mali-G715 / Immortalis-G715s** | **Pixel 8 / Pixel 8 Pro (Tensor G3), Pixel 9 Pro (Tensor G4)**, Android 17, kernel 6.1 | `PANVK_KBASE_TILER_IR=0` workaround avoids `vkCreateDevice` subqueue timeouts; Pixel 8 / 9 Pro reach the setup guide | Home screen, apps, camera, films, a long run |
+
+On Tensor G3 and Tensor G4, PanVK times out on subqueues 1/2 when three command streams share a queue group. Droidmony sets `PANVK_KBASE_TILER_IR=0` on these SoCs so each subqueue gets its own group. This also disables incremental rendering, so heavy scenes that fill the tiler heap may still fail. See [panvk-kbase-android #46](https://github.com/zenithblue-oss/panvk-kbase-android/issues/46) and [Droidmony PR #94](https://github.com/NarYuki/Droidmony/pull/94).
 
 ## May work, by phone
 

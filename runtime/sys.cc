@@ -80,8 +80,9 @@ static i64 setid_(long nr,u64*x){ auto one=[](u32&d,u64 v){ if((u32)v!=~0u)d=(u3
 // ---- who goes first ---- Nice values are all Android leaves an app; the groups by which Huawei's kernel holds back what is not seen do nothing here. init gives -20 to a dozen services and to appspawn, and every app
 // would inherit it: advertising and push would go before the home screen, which asks for -10 to -15 itself, before the pictures (-8) and the sound.
 static bool runs(const char*w){ extern const char*prog; int n=strlen(prog),l=strlen(w); return n>=l&&eq(prog+n-l,w); }
-static i64 rank(u64 which,u64 who,i32 v){ if(v<-15&&!runs("/hdf_devhost"))v=ids.e>=10000?-10:-5; return sc(140,which,who,(u64)(i64)v); } // a driver's threads ask for themselves, and briefly
-static i64 real_time(u64 tid,u32 how,i64 r){ how&=0xff; if(r==-EPERM&&(how==1||how==2)&&runs("/hdf_devhost"))sc(140,0,tid,(u64)(i64)-15); return r==-EPERM||r==-13?0:r; }
+static bool urgent(){ return runs("/hdf_devhost")||runs("/render_service"); }
+static i64 rank(u64 which,u64 who,i32 v){ if(v<-15&&!urgent())v=ids.e>=10000?-10:-5; else if(v<-15&&runs("/render_service"))v=-15; return sc(140,which,who,(u64)(i64)v); } // a driver's or compositor's threads ask for themselves, and briefly
+static i64 real_time(u64 tid,u32 how,i64 r){ how&=0xff; if(r==-EPERM&&(how==1||how==2)&&urgent())sc(140,0,tid,(u64)(i64)-15); return r==-EPERM||r==-13?0:r; }
 static i64 setid(long nr,u64*x){ const bool was=ids.e>=10000; i64 r=setid_(nr,x); if(!was&&ids.e>=10000&&sc(141,0,0)>20)sc(140,0,0,0); task_note(); return r; } // an app begins like any other
 struct Ucred{ u32 pid,uid,gid; }; static void fix_cred(Ucred*c){ if(Task*t=task_find(c->pid)){ c->uid=t->uid; c->gid=t->gid; } c->pid=(u32)seen_pid(c->pid); }
 // HarmonyOS' labels on files (SELinux): Android's own label must stay, so theirs are kept beside it under another name; nothing enforces them. nr: set 5 6 7, get 8 9 10

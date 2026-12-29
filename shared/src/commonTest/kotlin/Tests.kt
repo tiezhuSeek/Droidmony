@@ -6,6 +6,16 @@ import kotlin.test.*
 
 class Tests {
 
+    @Test fun graphics() {
+        assertEquals(mapOf("PANVK_KBASE_TILER_IR" to "0"), Graphics.environment("Tensor G3", true) { error("not an Adreno") })
+        assertEquals(mapOf("PANVK_KBASE_TILER_IR" to "0"), Graphics.environment("Tensor G4", true) { error("not an Adreno") })
+        assertTrue(Graphics.environment("Tensor G3", false) { -1 }.isEmpty())
+        assertTrue(Graphics.environment("Tensor G4", false) { -1 }.isEmpty())
+        assertTrue(Graphics.environment("unknown", false) { -1 }.isEmpty())
+        assertTrue(Graphics.environment("SM8550", false) { 0 }.isEmpty())
+        assertEquals(mapOf("FD_DEV_FEATURES" to "enable_tp_ubwc_flag_hint=1"), Graphics.environment("SM8550", false) { 1 })
+    }
+
     @Test fun glow() {
         val g = Glow(); fun panel(n: Int) = n * Glow.FULL / 255
         assertEquals(143, g.android(143 / 255f, 0)); assertEquals(1, Glow().android(0f, 0)); assertEquals(255, Glow().android(1f, 0))
@@ -86,6 +96,8 @@ class Tests {
     @Test fun startupUp() { val s = Startup(); s.feed(waits("launcher.ready") + begins("render_service") + reaches("launcher.ready") + ends("render_service", "signal : 6").repeat(5)); s.feed(""); assertTrue(s.up); s.driver("TU: error: x: device (chip_id = 1, gpu_id = 2) is unsupported"); s.over(1, false, listOf("x")); assertNull(s.fault); assertEquals(.99f, s.load!!.part) }
     @Test fun startupFaults() { fun of(x: Startup.() -> Unit) = Startup().also { it.x() }.fault
         assertEquals(Fault.Kind.KILLED, of { feed(ends("samgr", "signal : 9").repeat(3)); feed("") }!!.kind); assertNull(of { feed(ends("samgr", "signal : 9").repeat(2)); feed("") })
+        assertEquals(Fault.Kind.KILLED, of { feed(ends("composer_host", "signal : 9").repeat(3)); feed("") }!!.kind)
+        val t = of { driver("MESA: error: kbase: timeout snapshot subqueue 2 last job: ring offset 0"); feed(ends("composer_host", "signal : 9").repeat(3)); feed("") }!!; assertEquals(Fault.Kind.GPU, t.kind); assertTrue(t.lines.any { "timeout snapshot" in it })
         val g = of { driver("TU: warning: clock\nTU: error: tu_device.cc:1709: device (chip_id = 44030000, gpu_id = 6830) is unsupported (VK_ERROR_INCOMPATIBLE_DRIVER)\n") }!!; assertEquals(Fault.Kind.GPU, g.kind); assertTrue("44030000" in g.lines[0]); assertNull(of { without("x") }); assertEquals(Fault.Kind.GPU, of { feed(begins("render_service")); feed(""); without("x") }!!.kind)
         assertEquals("code 127", of { over(127, false, listOf("msh: bad root")) }!!.how); assertEquals(Fault.Kind.KILLED, of { over(137, false, emptyList()) }!!.kind); assertNull(of { over(1, true, emptyList()) }); assertEquals(Fault.Kind.CRASH, of { feed(ends("foundation", "signal : 6")); over(1, true, emptyList()) }!!.kind) }
     @Test fun serial() { val a = Identity.serial(Random(1)); assertEquals(16, a.length); assertFalse(Identity.wrong(Identity.SERIAL, a)); assertNotEquals(a, Identity.serial(Random(2))); assertTrue(Identity.wrong(Identity.SERIAL, "a b")); assertTrue(Identity.wrong("device.name", "x\ny")); assertFalse(Identity.wrong("device.name", "HUAWEI Pura 70 Pro+")) }

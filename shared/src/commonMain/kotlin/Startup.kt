@@ -20,6 +20,7 @@ class Fault(val kind: Kind, val program: String, val how: String, val lines: Lis
 class Startup {
     private val started = LinkedHashSet<String>(); private val wanted = HashSet<String>(); private val reached = HashSet<String>(); private var rest = ""; private var program = ""; private var top = 0f
     private val own = HashMap<String, Int>(); private val shot = HashMap<String, Int>()
+    private var gpuTimeout: String? = null
     /** HarmonyOS has said that it is up, or its lock screen or home screen stands: what ends after that is no matter of the start. */
     var up = false; private set
     /** The start cannot succeed; the first such reason. */
@@ -42,10 +43,10 @@ class Startup {
         val x = ended.find(e) ?: return; val (n, how, k) = x.destructured; if (up || n !in vital || how == "code" && k == "0" || how == "signal" && k == "15") return
         val line = "$n: $how $k"; val killed = how == "signal" && k == "9"; val c = (if (killed) shot else own).let { m -> ((m[n] ?: 0) + 1).also { m[n] = it } }; val f = Fault(if (killed) Fault.Kind.KILLED else Fault.Kind.CRASH, n, "$how $k", listOf(line))
         // init itself ends the others when one of them has ended, so being killed counts only where none ended by itself
-        if (!killed) last = f; if (fault == null && (if (killed) c >= 3 && own.isEmpty() else c >= 2)) fault = f
+        if (!killed) last = f; if (fault == null && (if (killed) c >= 3 && own.isEmpty() else c >= 2)) fault = if (killed && n in graphics && gpuTimeout != null) Fault(Fault.Kind.GPU, n, "$how $k", listOf(line, gpuTimeout!!)) else f
     }
     /** What the GPU driver has written in this start. */
-    fun driver(log: String) { if (up || fault != null) return; val l = log.lines().firstOrNull { unknown.containsMatchIn(it) } ?: return; fault = Fault(Fault.Kind.GPU, "render_service", "", listOf(l.trim())) }
+    fun driver(log: String) { if (up || fault != null) return; val lines = log.lines(); if (gpuTimeout == null) gpuTimeout = lines.firstOrNull { timeout.containsMatchIn(it) }?.trim(); val l = lines.firstOrNull { unknown.containsMatchIn(it) } ?: return; fault = Fault(Fault.Kind.GPU, "render_service", "", listOf(l.trim())) }
     /** There is no GPU of the kind the driver is for, and the program that draws has been started. */
     fun without(gpu: String) { if (!up && fault == null && "render_service" in started) fault = Fault(Fault.Kind.GPU, "render_service", "", listOf(gpu)) }
     /** init has ended with this code, without HarmonyOS having asked for it (`asked`). `said`: what it and the runtime wrote. */
@@ -62,7 +63,8 @@ class Startup {
         private const val MOST = 4096
         /** Without these there is no picture. */
         val vital = setOf("render_service", "composer_host", "allocator_host", "samgr", "hdf_devmgr", "foundation", "appspawn", "param_watcher")
+        private val graphics = setOf("render_service", "composer_host", "allocator_host")
         private val entry = Regex("<\\d>"); private val begun = Regex("ServiceStart started info (\\S+?)\\(pid"); private val awaited = Regex("ServiceLaunch name: bootevent\\.([\\w.]+)")
-        private val mark = Regex("Handle set param .*key: bootevent\\.([\\w.]+)"); private val ended = Regex("Child process (\\S+?)\\(pid \\d+\\) exit with (signal|code) : (\\d+)"); private val unknown = Regex("device \\(.*\\) is unsupported")
+        private val mark = Regex("Handle set param .*key: bootevent\\.([\\w.]+)"); private val ended = Regex("Child process (\\S+?)\\(pid \\d+\\) exit with (signal|code) : (\\d+)"); private val unknown = Regex("device \\(.*\\) is unsupported"); private val timeout = Regex("kbase: timeout snapshot|VK_ERROR_INITIALIZATION_FAILED")
     }
 }

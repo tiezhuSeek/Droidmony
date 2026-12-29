@@ -2,14 +2,23 @@ package moe.n4tsu.ash;
 import android.content.*; import android.net.*; import android.net.wifi.*; import android.telephony.*; import java.io.*; import java.net.*;
 /** What Android knows about the connection, for HarmonyOS: run/net (addresses and kind of connection, read by runtime/net.cc), /dev/msh/wifi (read by drivers/wifi) and /dev/msh/sim. */
 class Net {
-  final File run, out; final Context c; final ConnectivityManager cm; LinkProperties lp; NetworkCapabilities nc; String wifi = ""; final boolean pc; volatile droidmony.Settings conf;
+  final File run, out; final Context c; final ConnectivityManager cm; LinkProperties lp; NetworkCapabilities nc, wifiNc; String wifi = ""; final boolean pc; volatile droidmony.Settings conf;
   Net(Context c, File run, File out, boolean pc, droidmony.Settings conf) { this.pc = pc; this.conf = conf; this.c = c; this.run = run; this.out = out; out.mkdirs();
     cm = c.getSystemService(ConnectivityManager.class); try { android.net.Network n = cm.getActiveNetwork(); lp = cm.getLinkProperties(n); nc = cm.getNetworkCapabilities(n); save(); } catch (Exception e) { android.util.Log.w("msh", "network", e); }
-    ConnectivityManager.NetworkCallback cb = Build() ? new CB(ConnectivityManager.NetworkCallback.FLAG_INCLUDE_LOCATION_INFO) : new CB(0); cm.registerDefaultNetworkCallback(cb); try { first.await(1500, java.util.concurrent.TimeUnit.MILLISECONDS); } catch (InterruptedException e) { } } // only the callback is told the network's name
-  static final String UNKNOWN = "Android Wi-Fi"; final java.util.concurrent.CountDownLatch first = new java.util.concurrent.CountDownLatch(1);
+    ConnectivityManager.NetworkCallback cb = Build() ? new CB(ConnectivityManager.NetworkCallback.FLAG_INCLUDE_LOCATION_INFO) : new CB(0); cm.registerDefaultNetworkCallback(cb);
+    ConnectivityManager.NetworkCallback wcb = Build() ? new WifiCB(ConnectivityManager.NetworkCallback.FLAG_INCLUDE_LOCATION_INFO) : new WifiCB(0);
+    cm.registerNetworkCallback(new NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build(), wcb);
+    try { first.await(1500, java.util.concurrent.TimeUnit.MILLISECONDS); } catch (InterruptedException e) { }
+    if (nc != null && nc.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) && !(nc.getTransportInfo() instanceof WifiInfo)) {
+      try { wifiFirst.await(800, java.util.concurrent.TimeUnit.MILLISECONDS); } catch (InterruptedException e) { }
+      save();
+    } } // only the callback is told the network's name
+  static final String UNKNOWN = "Android Wi-Fi"; final java.util.concurrent.CountDownLatch first = new java.util.concurrent.CountDownLatch(1), wifiFirst = new java.util.concurrent.CountDownLatch(1);
   static boolean Build() { return android.os.Build.VERSION.SDK_INT >= 31; }
   class CB extends ConnectivityManager.NetworkCallback { CB(int f) { super(f); }
     public void onLinkPropertiesChanged(android.net.Network n, LinkProperties p) { lp = p; save(); } public void onCapabilitiesChanged(android.net.Network n, NetworkCapabilities p) { nc = p; save(); first.countDown(); } public void onLost(android.net.Network n) { lp = null; nc = null; save(); } }
+  class WifiCB extends ConnectivityManager.NetworkCallback { WifiCB(int f) { super(f); }
+    public void onCapabilitiesChanged(android.net.Network n, NetworkCapabilities p) { wifiNc = p; save(); wifiFirst.countDown(); } public void onLost(android.net.Network n) { wifiNc = null; save(); } }
   static long num(InetAddress a) { byte[] b = a.getAddress(); return (b[0] & 255L) | (b[1] & 255L) << 8 | (b[2] & 255L) << 16 | (b[3] & 255L) << 24; }
   static void write(File d, String n, String s) { try { File t = new File(d, n + ".new"); Main.put(t, s); t.renameTo(new File(d, n)); } catch (IOException e) { } }
   InetAddress ip, gw, dns; int prefix;
@@ -25,7 +34,13 @@ class Net {
     StringBuilder t = new StringBuilder(); for (int k = 0; k < 3; k++) t.append(k + 2).append(' ').append(sum[k][0]).append(' ').append(sum[k][1]).append(' ').append(sum[k][2]).append(' ').append(sum[k][3]).append('\n'); Main.over(out, "traffic", t.toString());
     File d = new File(out.getParentFile().getParentFile(), "sys/class/net/" + new String[]{"eth0", "wlan0", "rmnet0"}[i] + "/statistics"); String[] n = {"rx_packets", "rx_bytes", "tx_packets", "tx_bytes"}; for (int k = 0; k < 4; k++) Main.over(d, n[k], sum[i][k] + "\n"); }
   /** Called now and then: strength changes without a call. */
-  synchronized void radio() { StringBuilder w = new StringBuilder(); WifiInfo i = nc != null && nc.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) && nc.getTransportInfo() instanceof WifiInfo x ? x : null; if (i != null) { String s = i.getSSID(); boolean known = s != null && s.startsWith("\"") && s.length() > 2; ssid = known ? s.substring(1, s.length() - 1).replace('\n', ' ') : UNKNOWN; bssid = i.getBSSID() == null ? "02:00:00:00:00:00" : i.getBSSID(); lock = i.getCurrentSecurityType(); int l = nc.getSignalStrength(); if (key() != null)
+  synchronized void radio() { StringBuilder w = new StringBuilder(); NetworkCapabilities srcNc = null; WifiInfo i = null;
+    if (nc != null && nc.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
+      if (nc.getTransportInfo() instanceof WifiInfo x) { srcNc = nc; i = x; }
+      else if (wifiNc != null && wifiNc.getTransportInfo() instanceof WifiInfo x) { srcNc = wifiNc; i = x; }
+      else try { for (android.net.Network n : cm.getAllNetworks()) { NetworkCapabilities c0 = cm.getNetworkCapabilities(n); if (c0 != null && c0.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) && c0.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) && c0.getTransportInfo() instanceof WifiInfo x) { srcNc = c0; i = x; break; } } } catch (Exception e) { }
+    }
+    if (i != null && srcNc != null) { String s = i.getSSID(); boolean known = s != null && s.startsWith("\"") && s.length() > 2; ssid = known ? s.substring(1, s.length() - 1).replace('\n', ' ') : UNKNOWN; bssid = i.getBSSID() == null ? "02:00:00:00:00:00" : i.getBSSID(); lock = i.getCurrentSecurityType(); int l = srcNc.getSignalStrength(); if (key() != null)
       w.append("ssid=").append(ssid).append("\nbssid=").append(bssid).append("\nrssi=").append(l == NetworkCapabilities.SIGNAL_STRENGTH_UNSPECIFIED ? i.getRssi() : l).append("\nfreq=").append(i.getFrequency()).append("\nspeed=").append(i.getLinkSpeed()).append("\nsecurity=").append(lock).append("\nstandard=").append(i.getWifiStandard()).append('\n'); } // a kind of login HarmonyOS could not show stays a cable
     String told = droidmony.Link.INSTANCE.wifi(conf, w.toString()); // the user can have HarmonyOS see another network than Android's
     for (String l : told.split("\n")) if (l.startsWith("ssid=")) ssid = l.substring(5); else if (l.startsWith("bssid=")) bssid = l.substring(6); else if (l.startsWith("security=")) try { lock = Integer.parseInt(l.substring(9)); } catch (NumberFormatException e) { }

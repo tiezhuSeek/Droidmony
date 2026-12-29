@@ -1,8 +1,124 @@
+diff --git a/include/drm-uapi/mali_kbase_ioctl.h b/include/drm-uapi/mali_kbase_ioctl.h
+index 0a8ab52..4f82e8d 100644
+--- a/include/drm-uapi/mali_kbase_ioctl.h
++++ b/include/drm-uapi/mali_kbase_ioctl.h
+@@ -528,6 +528,8 @@ enum base_kcpu_command_type {
+ 
+ #define BASEP_CQS_WAIT_OPERATION_LE 0
+ #define BASEP_CQS_WAIT_OPERATION_GT 1
++#define BASEP_CQS_SET_OPERATION_ADD 0
++#define BASEP_CQS_SET_OPERATION_SET 1
+ #define BASEP_CQS_DATA_TYPE_U32 0
+ #define BASEP_CQS_DATA_TYPE_U64 1
+ 
+@@ -556,12 +558,27 @@ struct base_kcpu_command_cqs_wait_operation_info {
+    __u32 inherit_err_flags;
+ };
+ 
++struct base_cqs_set_operation_info {
++   __u64 addr;
++   __u64 val;
++   __u8 operation;
++   __u8 data_type;
++   __u8 padding[6];
++};
++
++struct base_kcpu_command_cqs_set_operation_info {
++   __u64 objs;
++   __u32 nr_objs;
++   __u32 padding;
++};
++
+ struct base_kcpu_command {
+    __u8 type;
+    __u8 padding[7];
+    union {
+       struct base_kcpu_command_fence_info fence;
+       struct base_kcpu_command_cqs_wait_operation_info cqs_wait_operation;
++      struct base_kcpu_command_cqs_set_operation_info cqs_set_operation;
+       __u64 padding[2];
+    } info;
+ };
 diff --git a/src/panfrost/lib/kmod/kbase_kmod.c b/src/panfrost/lib/kmod/kbase_kmod.c
-index aad56a3..382aa65 100644
+index aad56a3..0806b3f 100644
 --- a/src/panfrost/lib/kmod/kbase_kmod.c
 +++ b/src/panfrost/lib/kmod/kbase_kmod.c
-@@ -2528,6 +2528,8 @@ kbase_kmod_bo_import_host(struct pan_kmod_dev *dev, void *host_ptr,
+@@ -1541,6 +1541,74 @@ out:
+    return ret;
+ }
+ 
++int
++kbase_kmod_csf_fence_to_cqs64(struct pan_kmod_dev *dev, int *kcpu,
++                              int sync_file, uint64_t addr, uint64_t value)
++{
++   struct base_fence fence = {
++      .basep = {
++         .fd = sync_file,
++         .stream_fd = -1,
++      },
++   };
++   struct base_cqs_set_operation_info set = {
++      .addr = addr,
++      .val = value,
++      .operation = BASEP_CQS_SET_OPERATION_SET,
++      .data_type = BASEP_CQS_DATA_TYPE_U64,
++   };
++   struct base_kcpu_command commands[2] = {
++      {
++         .type = BASE_KCPU_COMMAND_TYPE_FENCE_WAIT,
++         .info.fence = {
++            .fence = (uintptr_t)&fence,
++         },
++      },
++      {
++         .type = BASE_KCPU_COMMAND_TYPE_CQS_SET_OPERATION,
++         .info.cqs_set_operation = {
++            .objs = (uintptr_t)&set,
++            .nr_objs = 1,
++         },
++      },
++   };
++
++   if (*kcpu < 0) {
++      struct kbase_ioctl_kcpu_queue_new create = {0};
++      if (ioctl(dev->fd, KBASE_IOCTL_KCPU_QUEUE_CREATE, &create))
++         return -1;
++      *kcpu = create.id;
++   }
++
++   for (unsigned i = 0; i < 2; i++) {
++      struct kbase_ioctl_kcpu_queue_enqueue enqueue = {
++         .addr = (uintptr_t)&commands[i],
++         .nr_commands = 1,
++         .id = *kcpu,
++      };
++      int ret;
++
++      do {
++         ret = ioctl(dev->fd, KBASE_IOCTL_KCPU_QUEUE_ENQUEUE, &enqueue);
++      } while (ret && errno == EINTR);
++      if (ret)
++         return -1;
++   }
++
++   return 0;
++}
++
++void
++kbase_kmod_csf_kcpu_destroy(struct pan_kmod_dev *dev, int *kcpu)
++{
++   if (*kcpu < 0)
++      return;
++
++   struct kbase_ioctl_kcpu_queue_delete del = {.id = *kcpu};
++   ioctl(dev->fd, KBASE_IOCTL_KCPU_QUEUE_DELETE, &del);
++   *kcpu = -1;
++}
++
+ int
+ kbase_kmod_csf_export_cqs64_fence(struct pan_kmod_dev *dev,
+                                   const uint64_t *addrs,
+@@ -2528,6 +2596,8 @@ kbase_kmod_bo_import_host(struct pan_kmod_dev *dev, void *host_ptr,
     return &kbase_bo->base;
  }
  
@@ -11,7 +127,7 @@ index aad56a3..382aa65 100644
  static struct pan_kmod_bo *
  kbase_kmod_import_dmabuf(struct pan_kmod_dev *dev,
                           struct pan_kmod_vm *exclusive_vm, int fd,
-@@ -2558,6 +2560,13 @@ kbase_kmod_import_dmabuf(struct pan_kmod_dev *dev,
+@@ -2558,6 +2628,13 @@ kbase_kmod_import_dmabuf(struct pan_kmod_dev *dev,
     if (kmod_flags & PAN_KMOD_BO_FLAG_WB_MMAP)
        import_flags |= BASE_MEM_CACHED_CPU;
  
@@ -26,7 +142,7 @@ index aad56a3..382aa65 100644
      * MEM_IMPORT flag word (hex masks) to probe DDK-specific import
      * behavior without rebuilding. */
 diff --git a/src/panfrost/lib/kmod/kbase_kmod.h b/src/panfrost/lib/kmod/kbase_kmod.h
-index 223a2cf..3795d0d 100644
+index 223a2cf..951846a 100644
 --- a/src/panfrost/lib/kmod/kbase_kmod.h
 +++ b/src/panfrost/lib/kmod/kbase_kmod.h
 @@ -61,6 +61,11 @@ uint64_t kbase_kmod_jm_busy_ns(struct pan_kmod_dev *dev);
@@ -41,6 +157,167 @@ index 223a2cf..3795d0d 100644
  struct pan_kmod_bo *kbase_kmod_bo_import_host(struct pan_kmod_dev *dev,
                                              void *host_ptr, uint64_t size);
  
+@@ -161,6 +166,15 @@ int kbase_kmod_csf_wait_cqs64(struct pan_kmod_dev *dev, uint64_t addr,
+                               uint64_t target_minus_one,
+                               int64_t timeout_ns);
+ 
++/* msh: once the sync file is finished the kernel writes value to the 64-bit
++ * sync object at addr and tells the GPU, so that a command stream can wait for
++ * it. *kcpu is the kernel queue that does it, made when it is below 0; what is
++ * in it is worked off in order. Returns 0, or -1 if the caller has to wait. */
++int kbase_kmod_csf_fence_to_cqs64(struct pan_kmod_dev *dev, int *kcpu,
++                                  int sync_file, uint64_t addr,
++                                  uint64_t value);
++void kbase_kmod_csf_kcpu_destroy(struct pan_kmod_dev *dev, int *kcpu);
++
+ int kbase_kmod_csf_export_cqs64_fence(struct pan_kmod_dev *dev,
+                                       const uint64_t *addrs,
+                                       const uint64_t *targets_minus_one,
+diff --git a/src/panfrost/vulkan/csf/panvk_queue.h b/src/panfrost/vulkan/csf/panvk_queue.h
+index d1b4e0b..aa2d9f7 100644
+--- a/src/panfrost/vulkan/csf/panvk_queue.h
++++ b/src/panfrost/vulkan/csf/panvk_queue.h
+@@ -146,6 +146,11 @@ struct panvk_gpu_queue {
+    uint32_t kbase_tiler_submit_count;
+    uint64_t kbase_tiler_work_count;
+    uint64_t kbase_gpu_waits[PANVK_SUBQUEUE_COUNT][PANVK_SUBQUEUE_COUNT];
++   /* msh: sync files from outside. The kernel's queue counts a cell of the
++    * seqno BO up as they finish, in the order they were given to it. */
++   int kbase_fence_kcpu;
++   uint64_t kbase_fence_count;
++   uint64_t kbase_fence_waits[PANVK_SUBQUEUE_COUNT];
+    /* Which of the PANVK_KBASE_HEAP_SLOTS TILER_HEAP descriptor slots the
+     * current heap uses. */
+    uint32_t kbase_heap_slot;
+diff --git a/src/panfrost/vulkan/csf/panvk_vX_gpu_queue.c b/src/panfrost/vulkan/csf/panvk_vX_gpu_queue.c
+index a960824..4261721 100644
+--- a/src/panfrost/vulkan/csf/panvk_vX_gpu_queue.c
++++ b/src/panfrost/vulkan/csf/panvk_vX_gpu_queue.c
+@@ -29,6 +29,7 @@
+ 
+ #ifdef HAVE_PAN_KMOD_KBASE
+ #include <inttypes.h>
++#include <poll.h>
+ #include <unistd.h>
+ #include "drm-uapi/mali_kbase_ioctl.h"
+ #include "kmod/kbase_kmod.h"
+@@ -73,6 +74,8 @@
+ #define KBASE_STATS_TS_JOBS       64
+ static_assert(KBASE_STATS_TS_OFFSET(PANVK_SUBQUEUE_COUNT) <= 4096,
+               "GPU stats timestamps must fit in the seqno BO");
++/* msh: the cell of kbase_fence_waits, between the seqnos and the timestamps */
++#define KBASE_FENCE_CELL_OFFSET 512
+ #define KBASE_SEQNO_MARK_PRE_CALL  0x100000000000ull
+ #define KBASE_SEQNO_MARK_POST_CALL 0x200000000000ull
+ #define KBASE_SEQNO_MARK_POST_WAIT 0x300000000000ull
+@@ -393,6 +396,7 @@ kbase_init_seqnos(struct panvk_gpu_queue *queue)
+     * of making a waiter sleep until its periodic timeout.  Keep the normal
+     * cached memory path: GPU-uncached BOs are not CPU-observable on all
+     * Android kbase stacks. */
++   queue->kbase_fence_kcpu = -1;
+    queue->kbase_seqnos.bo =
+       pan_kmod_bo_alloc(dev->kmod.dev, dev->kmod.vm, 4096,
+                        PAN_KMOD_BO_FLAG_CSF_EVENT);
+@@ -628,6 +632,14 @@ kbase_subqueue_emit_job(struct panvk_gpu_queue *queue, uint32_t subqueue,
+       cs_sync64_wait(&b, false, MALI_CS_CONDITION_GREATER, val64, addr64);
+    }
+ 
++   if (wait_seqnos && queue->kbase_fence_waits[subqueue]) {
++      flush_id = 0;
++      cs_move64_to(&b, addr64,
++                   queue->kbase_seqnos.dev + KBASE_FENCE_CELL_OFFSET);
++      cs_move64_to(&b, val64, queue->kbase_fence_waits[subqueue] - 1);
++      cs_sync64_wait(&b, false, MALI_CS_CONDITION_GREATER, val64, addr64);
++   }
++
+    /* The heap context can be renewed between synchronous submissions to
+     * release chunks that proprietary kbase accounts per CSG.  Refresh the
+     * firmware heap state at every graphics CALL so it observes the current
+@@ -1981,6 +1993,8 @@ cleanup_queue(struct panvk_gpu_queue *queue)
+ 
+    panvk_pool_free_mem(&queue->syncobjs);
+ #ifdef HAVE_PAN_KMOD_KBASE
++   if (queue->kbase_seqnos.bo)
++      kbase_kmod_csf_kcpu_destroy(dev->kmod.dev, &queue->kbase_fence_kcpu);
+    pan_kmod_bo_put(queue->kbase_seqnos.bo);
+    queue->kbase_seqnos.bo = NULL;
+ #endif
+@@ -3242,11 +3256,23 @@ panvk_queue_submit_ioctl_kbase(struct panvk_queue_submit *submit,
+    //              __func__);
+    // }
+ 
++   bool has_streams = false;
++   for (uint32_t i = 0; i < submit->qsubmit_count; i++)
++      has_streams |= submit->qsubmits[i].stream_size != 0;
++
++   const int64_t start_ns = os_time_get_nano();
+    for (uint32_t w = 0; w < vk_submit->wait_count; w++) {
+       const struct vk_sync_wait *wait = &vk_submit->waits[w];
+       uint64_t targets[PANVK_KBASE_SYNC_TARGET_COUNT];
+       void *owner;
+ 
++      /* msh: HarmonyOS submits work that waits for a semaphore nothing
++       * signals. Other drivers let it run, here the wait had no end. */
++      if (wait->wait_value == 0 && panvk_kbase_sync_unpromised(wait->sync)) {
++         mesa_logw("kbase: work waits for a semaphore that nothing signals");
++         continue;
++      }
++
+       if (!kbase_gpu_waits_disabled() && wait->wait_value == 0 &&
+           panvk_kbase_sync_peek(wait->sync, &owner, targets) &&
+           (owner == NULL || owner == queue)) {
+@@ -3260,12 +3286,43 @@ panvk_queue_submit_ioctl_kbase(struct panvk_queue_submit *submit,
+          continue;
+       }
+ 
++      /* msh: a picture's fence, from the display or from another process.
++       * Waiting for it here held the renderer up for a frame or more, so the
++       * GPU does. Without work there is nothing that could wait on the GPU. */
++      if (has_streams && !kbase_gpu_waits_disabled() && wait->wait_value == 0) {
++         int fd = panvk_kbase_sync_dup_file(wait->sync);
++         if (fd >= 0) {
++            struct pollfd pfd = {.fd = fd, .events = POLLIN};
++            bool finished = poll(&pfd, 1, 0) == 1 && pfd.revents == POLLIN;
++            bool queued =
++               !finished &&
++               !kbase_kmod_csf_fence_to_cqs64(
++                  dev->kmod.dev, &queue->kbase_fence_kcpu, fd,
++                  queue->kbase_seqnos.dev + KBASE_FENCE_CELL_OFFSET,
++                  queue->kbase_fence_count + 1);
++            close(fd);
++            if (queued) {
++               queue->kbase_fence_count++;
++               for (uint32_t j = 0; j < PANVK_SUBQUEUE_COUNT; j++)
++                  queue->kbase_fence_waits[j] = queue->kbase_fence_count;
++            }
++            if (finished || queued)
++               continue;
++         }
++      }
++
+       result = vk_sync_wait(&dev->vk, wait->sync, wait->wait_value,
+                             VK_SYNC_WAIT_COMPLETE, UINT64_MAX);
+       if (result != VK_SUCCESS)
+          return result;
+    }
+ 
++   const int64_t waited_ns = os_time_get_nano() - start_ns;
++   if (waited_ns > 6000000)
++      mesa_logw("kbase: slow submit: waited %d us for %u syncs, %s work",
++                (int)(waited_ns / 1000), vk_submit->wait_count,
++                has_streams ? "with" : "without");
++
+    reset_trace_bufs(queue);
+ 
+    /* Flush pending synchronization requests before submitting the job, to
+@@ -3290,6 +3347,7 @@ panvk_queue_submit_ioctl_kbase(struct panvk_queue_submit *submit,
+ 
+       memset(queue->kbase_gpu_waits[qsubmit->queue_index], 0,
+              sizeof(queue->kbase_gpu_waits[0]));
++      queue->kbase_fence_waits[qsubmit->queue_index] = 0;
+ 
+       touched |= BITFIELD_BIT(qsubmit->queue_index);
+    }
 diff --git a/src/panfrost/vulkan/panvk_device_memory.c b/src/panfrost/vulkan/panvk_device_memory.c
 index 506e2db..cdf0f1d 100644
 --- a/src/panfrost/vulkan/panvk_device_memory.c
@@ -74,6 +351,92 @@ index 506e2db..cdf0f1d 100644
        if (!mem->bo) {
           result = panvk_error(device, VK_ERROR_INVALID_EXTERNAL_HANDLE);
           goto err_destroy_mem;
+diff --git a/src/panfrost/vulkan/panvk_physical_device.c b/src/panfrost/vulkan/panvk_physical_device.c
+index 06c661e..1006abb 100644
+--- a/src/panfrost/vulkan/panvk_physical_device.c
++++ b/src/panfrost/vulkan/panvk_physical_device.c
+@@ -774,6 +774,20 @@ panvk_kbase_sync_set_pending(
+    mtx_unlock(&ks->mutex);
+ }
+ 
++bool
++panvk_kbase_sync_unpromised(struct vk_sync *sync)
++{
++   if (sync->type->wait_many != kbase_cpu_sync_wait_many)
++      return false;
++
++   struct kbase_cpu_sync *ks = container_of(sync, struct kbase_cpu_sync, sync);
++
++   mtx_lock(&ks->mutex);
++   bool unpromised = ks->state == KBASE_CPU_SYNC_RESET;
++   mtx_unlock(&ks->mutex);
++   return unpromised;
++}
++
+ bool
+ panvk_kbase_sync_peek(struct vk_sync *sync, void **data,
+                       uint64_t targets[PANVK_KBASE_SYNC_TARGET_COUNT])
+@@ -1027,6 +1041,26 @@ kbase_sync_file_wait_func(void *data, UNUSED const uint64_t *targets,
+    }
+ }
+ 
++int
++panvk_kbase_sync_dup_file(struct vk_sync *sync)
++{
++   if (sync->type->wait_many != kbase_cpu_sync_wait_many)
++      return -1;
++
++   struct kbase_cpu_sync *ks = container_of(sync, struct kbase_cpu_sync, sync);
++   int fd = -1;
++
++   mtx_lock(&ks->mutex);
++   if (ks->state == KBASE_CPU_SYNC_PENDING &&
++       ks->pending_wait == kbase_sync_file_wait_func && ks->pending_data) {
++      struct kbase_sync_file_waiter *waiter = ks->pending_data;
++      if (waiter->fd >= 0)
++         fd = fcntl(waiter->fd, F_DUPFD_CLOEXEC, 0);
++   }
++   mtx_unlock(&ks->mutex);
++   return fd;
++}
++
+ static void
+ kbase_sync_file_waiter_free(struct kbase_cpu_sync *ks)
+ {
+@@ -1087,9 +1121,14 @@ kbase_cpu_sync_export_sync_file(struct vk_device *device,
+    unsigned count = 0;
+    int fd;
+ 
++   /* msh: HarmonyOS also asks for the fence of a semaphore that nothing
++    * signals. After a tenth of a second it gets one that is finished. */
+    VkResult result =
+-      kbase_cpu_sync_wait_one(device, ks, VK_SYNC_WAIT_PENDING, UINT64_MAX);
+-   if (result != VK_SUCCESS)
++      kbase_cpu_sync_wait_one(device, ks, VK_SYNC_WAIT_PENDING,
++                              os_time_get_absolute_timeout(100000000));
++   if (result == VK_TIMEOUT)
++      mesa_logw("kbase: fence of a semaphore that nothing signals");
++   else if (result != VK_SUCCESS)
+       return result;
+ 
+    mtx_lock(&ks->mutex);
+diff --git a/src/panfrost/vulkan/panvk_physical_device.h b/src/panfrost/vulkan/panvk_physical_device.h
+index fd102fa..48fc259 100644
+--- a/src/panfrost/vulkan/panvk_physical_device.h
++++ b/src/panfrost/vulkan/panvk_physical_device.h
+@@ -127,6 +127,12 @@ void panvk_kbase_sync_set_pending(
+    const uint64_t targets[PANVK_KBASE_SYNC_TARGET_COUNT],
+    const uint64_t target_addrs[PANVK_KBASE_SYNC_TARGET_COUNT]);
+ 
++/* msh: true if nothing has promised to signal it */
++bool panvk_kbase_sync_unpromised(struct vk_sync *sync);
++
++/* msh: a copy of the sync file it waits for, or -1 if it is something else */
++int panvk_kbase_sync_dup_file(struct vk_sync *sync);
++
+ bool panvk_kbase_sync_peek(struct vk_sync *sync, void **data,
+                            uint64_t targets[PANVK_KBASE_SYNC_TARGET_COUNT]);
+ 
 diff --git a/src/panfrost/vulkan/panvk_vX_nir_lower_descriptors.c b/src/panfrost/vulkan/panvk_vX_nir_lower_descriptors.c
 index 64b7169..502c873 100644
 --- a/src/panfrost/vulkan/panvk_vX_nir_lower_descriptors.c

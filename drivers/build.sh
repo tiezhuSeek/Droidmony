@@ -28,6 +28,7 @@ driver vibrator/vibrator libhdi_vibrator_impl.z.so
 driver video/omx passthrough/indirect/libOMX_Core.z.so
 for f in shrink.comp across.comp down.frag all.vert; do glslangValidator -V --target-env vulkan1.1 -Os drivers/vulkan/blur/$f --vn sh_${f%.*} -o $T/$f.h > /dev/null; done
 $F -I$T -c drivers/vulkan/icd.cc -o $T/icd.o; $L -soname vulkan.msh.so --no-undefined $T/icd.o $T/libhilog.so $S/lib/libc.so -o $O/passthrough/vulkan.msh.so
+clang $H -O2 -fPIC -fvisibility=hidden -Wall -c drivers/opencl/none.c -o $T/opencl.o; $L -soname libOpenCL_impl.so --no-undefined $T/opencl.o -o $O/passthrough/libOpenCL_impl.so
 
 # the radio and the modem that Android already runs, Android's cameras
 for x in hal:libwifi_hal_hw wpa:libwpa; do s=${x%%:*}; d=${x#*:}.z.so; $F -c drivers/wifi/$s.cc -o $T/wifi_$s.o; $L -soname $d --no-undefined $T/wifi_$s.o $T/libhilog.so $T/libc++.so $T/libwpa_hdi_client.z.so $S/lib/libc.so -o $O/$d; done
