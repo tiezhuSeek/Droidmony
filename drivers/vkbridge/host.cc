@@ -10,6 +10,7 @@
 #include <unordered_set>
 #include <string>
 #include <vector>
+#include <dlfcn.h>
 #include <stdio.h>
 #include <time.h>
 #include <sys/ioctl.h>
@@ -213,6 +214,7 @@ struct Allocation {
     std::unique_ptr<Pages> pages;
     bool direct() const { return isDirect; }
     bool automatic() const { return isDirectCoherent || (!isDirect && isNativeCoherent); }
+    bool needsSync() const { return gpu != nullptr && automatic() && (!isDirect || !backingCoherent); }
     VkMappedMemoryRange alignedRange(VkDeviceMemory mem) const {
         VkDeviceSize atom = atomSize ? atomSize : 64;
         VkDeviceSize total = allocBytes ? allocBytes : size;
@@ -238,6 +240,33 @@ struct Allocation {
 };
 static std::mutex memoryLock;
 static std::unordered_map<VkDeviceMemory, Allocation> allocations;
+static std::atomic<uint32_t> syncCount{0};
+
+static int64_t nowNs() {
+    timespec ts{};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000000000ll + ts.tv_nsec;
+}
+struct AdpfApi {
+    void* (*getManager)() = nullptr;
+    void* (*createSession)(void*, const int32_t*, size_t, int64_t) = nullptr;
+    int (*reportWork)(void*, int64_t) = nullptr;
+    void (*closeSession)(void*) = nullptr;
+    bool ready = false;
+    void load() {
+        static std::once_flag once;
+        std::call_once(once, [&] {
+            if (void* l = dlopen("libandroid.so", RTLD_LAZY)) {
+                getManager = (decltype(getManager))dlsym(l, "APerformanceHint_getManager");
+                createSession = (decltype(createSession))dlsym(l, "APerformanceHint_createSession");
+                reportWork = (decltype(reportWork))dlsym(l, "APerformanceHint_reportActualWorkDuration");
+                closeSession = (decltype(closeSession))dlsym(l, "APerformanceHint_closeSession");
+            }
+            ready = getManager && createSession && reportWork && closeSession;
+        });
+    }
+};
+static AdpfApi adpf;
 
 struct Wire : Cursor {
     struct Output { size_t offset, size; };
@@ -265,6 +294,8 @@ struct Wire : Cursor {
     int pendingImportFd = -1;
     Allocation created;
     uint64_t packets = 0, calls = 0, submits = 0;
+    void* hintSess = nullptr;
+    int64_t frameStartNs = 0;
     void begin(unsigned cmd) {
         op = cmd;
         instance = nullptr; device = nullptr; physical = nullptr; parent = 0;
@@ -434,6 +465,7 @@ struct Wire : Cursor {
             return r ? r : VK_ERROR_MEMORY_MAP_FAILED;
         }
         a.offset = off; a.length = size; a.gpu = p;
+        if (a.needsSync()) syncCount.fetch_add(1, std::memory_order_release);
         if (a.isDirectCoherent) {
             if (!a.backingCoherent) {
                 auto range = a.alignedRange(mem);
@@ -458,6 +490,7 @@ struct Wire : Cursor {
         } else if (a.automatic()) {
             a.copy(true);
         }
+        if (a.needsSync()) syncCount.fetch_sub(1, std::memory_order_release);
         a.gpu = nullptr;
         if (!a.direct()) a.pages.reset();
     }
@@ -469,6 +502,7 @@ struct Wire : Cursor {
         }
     }
     void sync(bool upload) {
+        if (!syncCount.load(std::memory_order_acquire)) return;
         std::lock_guard guard(memoryLock);
         VkMappedMemoryRange batch[64];
         uint32_t nb = 0;
@@ -725,7 +759,11 @@ static void after(Wire& w, AAllocateMemory& a, int64_t r) {
 }
 static void after(Wire&, AFreeMemory& a, int64_t) {
     std::lock_guard guard(memoryLock);
-    allocations.erase(a.memory);
+    auto it = allocations.find(a.memory);
+    if (it != allocations.end()) {
+        if (it->second.needsSync()) syncCount.fetch_sub(1, std::memory_order_release);
+        allocations.erase(it);
+    }
 }
 static void before(Wire& w, AUnmapMemory& a) { w.unmap(a.memory); }
 static void before(Wire& w, AUnmapMemory2& a) { w.unmap(a.pMemoryUnmapInfo->memory); }
@@ -768,7 +806,10 @@ static void after(Wire& w, ADestroyDevice&, int64_t) {
     }
     std::lock_guard guard(memoryLock);
     for (auto it = allocations.begin(); it != allocations.end();) {
-        if (it->second.device == w.device) it = allocations.erase(it); else ++it;
+        if (it->second.device == w.device) {
+            if (it->second.needsSync()) syncCount.fetch_sub(1, std::memory_order_release);
+            it = allocations.erase(it);
+        } else ++it;
     }
 }
 static void after(Wire& w, ADestroyInstance&, int64_t) {
@@ -781,6 +822,8 @@ static bool run(Wire& w, int socket) {
     Packet p{};
     auto& exchange = exchangeAt(w.shared);
     if (!exchange.request.receive(socket, p, w.request)) return false;
+    if (w.hintSess && !w.frameStartNs) w.frameStartNs = nowNs();
+    const uint64_t prevSubmits = w.submits;
     if (!p.bytes || p.bytes > capacity || p.bytes % 8) return false;
     __atomic_thread_fence(__ATOMIC_ACQUIRE);
     memcpy(w.base, w.shared, p.bytes);
@@ -806,6 +849,13 @@ static bool run(Wire& w, int socket) {
     __atomic_thread_fence(__ATOMIC_RELEASE);
     bool sent = exchange.response.send(socket, {protocol, w.absolute ? 1u : 0u, result, w.transfer}, w.reply);
     w.reply.release();
+    if (w.hintSess && w.submits != prevSubmits) {
+        int64_t dur = nowNs() - w.frameStartNs;
+        w.frameStartNs = 0;
+        if (dur < 1000000ll) dur = 1000000ll;
+        else if (dur > 50000000ll) dur = 50000000ll;
+        adpf.reportWork(w.hintSess, dur);
+    }
     ++w.packets;
     return sent && w.ok;
 }
@@ -813,12 +863,28 @@ struct Channel { int socket; int region; };
 static std::atomic<unsigned> workers;
 static void* serve(void* arg) {
     std::unique_ptr<Channel> c((Channel*)arg);
-    setpriority(PRIO_PROCESS, 0, -8);
+    setpriority(PRIO_PROCESS, 0, -15);
+    uint64_t cpuMask = 0;
+    if (syscall(SYS_sched_getaffinity, 0, sizeof cpuMask, &cpuMask) == 0 && cpuMask == 0x1ffull) {
+        uint64_t fast = 0x1f0ull;
+        syscall(SYS_sched_setaffinity, 0, sizeof fast, &fast);
+    }
     Wire w;
+    if (cache.dir >= 0) {
+        adpf.load();
+        if (adpf.ready) {
+            if (void* mgr = adpf.getManager()) {
+                int32_t tid = (int32_t)syscall(SYS_gettid);
+                w.hintSess = adpf.createSession(mgr, &tid, 1, 8333333ll);
+                LOG("AndroidVk ADPF session: %s (tid=%d)", w.hintSess ? "active" : "failed", tid);
+            }
+        }
+    }
     w.shared = (uint8_t*)mmap(nullptr, wireBytes, PROT_READ | PROT_WRITE, MAP_SHARED, c->region, 0);
     close(c->region);
     w.base = (uint8_t*)mmap(nullptr, capacity, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (w.shared != MAP_FAILED && w.base != MAP_FAILED) while (run(w, c->socket)) {}
+    if (w.hintSess && adpf.closeSession) adpf.closeSession(w.hintSess);
     w.request.release(); w.reply.release();
     if (w.shared != MAP_FAILED) munmap(w.shared, wireBytes);
     if (w.base != MAP_FAILED) munmap(w.base, capacity);
