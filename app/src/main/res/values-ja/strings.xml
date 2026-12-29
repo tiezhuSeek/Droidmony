@@ -598,6 +598,7 @@
     <string name="switch_harmonyos_off">HarmonyOSを終了しますか？</string>
     <string name="it_is_shut_down_in">正規の手順で終了します。</string>
     <string name="switch_off">終了</string>
+    <string name="leave_to_android">Androidに戻る</string>
     <string name="on_screen_keyboard">画面キーボード</string>
     <string name="menu">メニュー</string>
     <string name="battery">電池 %1$s</string>

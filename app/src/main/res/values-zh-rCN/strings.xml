@@ -600,6 +600,7 @@
     <string name="switch_harmonyos_off">要关闭HarmonyOS吗？</string>
     <string name="it_is_shut_down_in">将按正常流程关机。</string>
     <string name="switch_off">关闭</string>
+    <string name="leave_to_android">返回 Android</string>
     <string name="on_screen_keyboard">屏幕键盘</string>
     <string name="menu">菜单</string>
     <string name="battery">电池 %1$s</string>

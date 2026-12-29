@@ -31,6 +31,10 @@ class Menu : ComponentActivity() {
         setContent { Theme { CompositionLocalProvider(LocalLive provides live) { LaunchedEffect(Unit) { live.watch() }; live.device(id)?.let { Sheet(it) } } } }
     }
     private fun leave() { finish(); @Suppress("DEPRECATION") overridePendingTransition(0, 0) }
+    private fun unpin(goHome: Boolean = false) {
+        try { stopLockTask() } catch (_: Exception) { }
+        startActivity(android.content.Intent(this, Main::class.java).addFlags(android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP).putExtra("unpin", true).putExtra("home", goHome))
+    }
 
     @Composable private fun Sheet(d: Device) {
         val l = LocalLive.current; val wide = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE; val m = MaterialTheme.motionScheme; val show = remember { MutableTransitionState(false).apply { targetState = true } }; var after by remember { mutableStateOf<(() -> Unit)?>(null) }
@@ -59,8 +63,9 @@ class Menu : ComponentActivity() {
             Quick(R.drawable.ic_picture_in_picture, t(R.string.pip_short), pip, size = 48.dp) { pip = !pip; Store.app(appCtx, Settings.PIP, if (pip) "1" else "0") }
         }
         Group { choice(R.drawable.ic_wifi, l.t(R.string.network_menu), listOf("auto" to l.t(R.string.auto), "wifi" to "Wi-Fi", "mobile" to l.t(R.string.mobile), "off" to l.t(R.string.off_menu)), d.conf[Settings.NET]) { l.set(d.id, Settings.NET, it) } }
-        Group { page(R.drawable.ic_terminal, l.t(R.string.root_shell), l.t(R.string.type_commands)) { close { l.page("device/${d.id}/shell") } }; page(R.drawable.ic_description, l.t(R.string.logs), "hilog · kernel · init · runtime") { close { l.page("device/${d.id}/logs") } }; page(R.drawable.ic_tune, l.t(R.string.all_about_this_container), l.t(R.string.apps_files_system)) { close { l.page("device/${d.id}") } } }
-        val h = ButtonDefaults.MediumContainerHeight; var sure by remember { mutableStateOf(false) }; if (sure) Sure(t(R.string.switch_harmonyos_off), t(R.string.it_is_shut_down_in), t(R.string.switch_off), close = { sure = false }) { close { l.stop(d.id) } }
+        Group { page(R.drawable.ic_terminal, l.t(R.string.root_shell), l.t(R.string.type_commands)) { close { unpin(); l.page("device/${d.id}/shell") } }; page(R.drawable.ic_description, l.t(R.string.logs), "hilog · kernel · init · runtime") { close { unpin(); l.page("device/${d.id}/logs") } }; page(R.drawable.ic_tune, l.t(R.string.all_about_this_container), l.t(R.string.apps_files_system)) { close { unpin(); l.page("device/${d.id}") } } }
+        val h = ButtonDefaults.MediumContainerHeight; var sure by remember { mutableStateOf(false) }; if (sure) Sure(t(R.string.switch_harmonyos_off), t(R.string.it_is_shut_down_in), t(R.string.switch_off), close = { sure = false }) { close { unpin(); l.stop(d.id) } }
+        FilledTonalButton({ close { unpin(true) } }, shapes = ButtonDefaults.shapesFor(h), modifier = Modifier.fillMaxWidth().heightIn(h), contentPadding = ButtonDefaults.contentPaddingFor(h)) { Sign(R.drawable.ic_home); Spacer(Modifier.width(8.dp)); Text(t(R.string.leave_to_android)) }
         Button({ sure = true }, shapes = ButtonDefaults.shapesFor(h), modifier = Modifier.fillMaxWidth().heightIn(h), contentPadding = ButtonDefaults.contentPaddingFor(h)) { Sign(R.drawable.ic_power_settings_new); Spacer(Modifier.width(8.dp)); Text(t(R.string.switch_off)) }
     }
 }

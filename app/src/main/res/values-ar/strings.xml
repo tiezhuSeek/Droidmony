@@ -587,6 +587,7 @@
     <string name="switch_harmonyos_off">إيقاف تشغيل HarmonyOS؟</string>
     <string name="it_is_shut_down_in">سيتم إيقافه بالترتيب.</string>
     <string name="switch_off">إيقاف التشغيل</string>
+    <string name="leave_to_android">العودة إلى Android</string>
     <string name="on_screen_keyboard">لوحة مفاتيح على الشاشة</string>
     <string name="menu">القائمة</string>
     <!-- %1$s: temperature, like 31.5℃ -->

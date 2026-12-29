@@ -647,6 +647,7 @@
     <string name="switch_harmonyos_off">Switch HarmonyOS off?</string>
     <string name="it_is_shut_down_in">It is shut down in order.</string>
     <string name="switch_off">Switch off</string>
+    <string name="leave_to_android">Return to Android</string>
     <string name="on_screen_keyboard">On-screen keyboard</string>
     <string name="menu">Menu</string>
     <!-- %1$s: temperature, like 31.5℃ -->
