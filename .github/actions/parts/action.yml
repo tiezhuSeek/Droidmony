@@ -55,8 +55,8 @@ runs:
       if: inputs.only == ''
       shell: bash
       run: |
-        sh runtime/build.sh & R=$!; sh drivers/build.sh & D=$!; sh native/build.sh & N=$!
-        wait $R; wait $D; wait $N
+        sh runtime/build.sh & R=$!; sh drivers/build.sh & D=$!; sh drivers/vkbridge/build.sh & V=$!; sh native/build.sh & N=$!
+        wait $R; wait $D; wait $V; wait $N
     - name: Security chip
       if: ${{ !cancelled() && inputs.only == '' }} # the others are tried too: one run shows all that is broken
       shell: bash

@@ -3,6 +3,11 @@
 // (rotated layers) goes back to render_service for GPU composition.
 #include "link.h"
 #include "ohos.h"
+#include "gpu_backend.h"
+#include "present.h"
+#include "fence_copies.h"
+static bool strict, pipelined;
+[[clang::no_destroy]] static msh_gpu::Present present, issued;
 enum { OK=0, FAIL=-1, BAD=-3, UNSUPPORTED=-5 }; enum { CLIENT=0, DEVICE=1 };
 #define LOG(l,...) HiLogPrint(3,l,0xD001400,"mshdisp",__VA_ARGS__)
 struct Rect { int x,y,w,h; };
@@ -28,15 +33,93 @@ static int hand(u64 seq){ reap();
   fcntl(fd,10,mark(seq));
   given[gh++&255]={fd,seq,frames}; return fd; } // M is held
 // The Android app shows the buffers themselves; the fences of the drawings go with them, nobody waits here. Its answers: a beat for every refresh and the number of the latest frame on the screen.
-static u64 vsync_last;
+static msh_gpu::VBlankClock vsync_clock;
 static void put(DMsg&m,const PL&p,int fence,int*fds,int&nf){ DLayer&d=m.l[m.n++]; memset(&d,0,sizeof d); d.ino=p.nb.off; memcpy(d.dst,p.dst,16); memcpy(d.crop,p.crop,16); d.alpha=(float)p.alpha/255; d.fmt=p.nb.fmt; d.flags=p.flags|(p.blend==0||p.nb.fmt==11||p.nb.fmt==3?2:0); d.color=p.color; d.fence=-1; if(fence>=0){ d.fence=nf; fds[nf++]=fence; } }
+struct Ticket { u64 seq=0; int fd=-1; msh_gpu::FenceCopies copies; };
+static Ticket tickets[16];
+static bool canExport=false, checkedExport=false;
+static void stopDisplay(){
+  present.disconnect();
+  issued.disconnect();
+  for(auto&t:tickets)if(t.fd>=0){ close(t.fd); t.fd=-1; }
+}
+static bool ticket(u64 seq,int&dst){
+  dst=-1;
+  if(!seq)return true;
+  if(!pipelined)return present.wait(M,seq);
+  if(!issued.wait(M,seq)||present.disconnected())return false;
+  if(present.wait(M,seq,0))return true;
+  Ticket&t=tickets[seq&15];
+  if(t.seq!=seq||t.fd<0)return false;
+  if(!checkedExport){
+    canExport=msh_gpu::FenceCopies::supported(t.fd);
+    checkedExport=true;
+    if(!canExport)LOG(5,"waiting for display release (no F_DUPFD_QUERY)");
+  }
+  if(canExport)dst=t.copies.issue(t.fd);
+  return dst>=0||present.wait(M,seq);
+}
 static void*show(void*){ pthread_mutex_lock(&M); for(;;){ while(qh==qt)pthread_cond_wait(&CV,&M); Frame f=Qf[qt&15]; pthread_mutex_unlock(&M); DMsg m; memset(&m,0,D_HEAD); m.type=D_SHOW; m.seq=f.seq; int fds[D_MAXL+1],nf=0;
   if(f.n)for(u32 i=0;i<f.n;i++){ put(m,f.l[i],f.fences[i],fds,nf); m.l[m.n-1].over=f.over[i]; } else { PL p; memset(&p,0,sizeof p); p.nb=f.nb; p.dst[2]=SW; p.dst[3]=SH; p.crop[2]=(int)f.nb.w; p.crop[3]=(int)f.nb.h; p.alpha=255; p.flags=2; put(m,p,f.fence,fds,nf); m.l[0].over=f.over[0]; }
-  if(!d_send(X.s,m,D_HEAD+m.n*sizeof(DLayer),fds,nf))seq_done(f.seq); for(int i=0;i<nf;i++)close(fds[i]); pthread_mutex_lock(&M); qt++; pthread_cond_broadcast(&CV); } return nullptr; }
-static void tick(u64 t){ pthread_mutex_lock(&M); vsync_last=now(); auto f=vson?vb:nullptr; auto d=vbd; u32 s=++vseq; pthread_mutex_unlock(&M); if(f)f(s,t,d); }
-static void*answers(void*){ DMsg m; while(d_recv(X.s,m,nullptr)){ if(m.type==D_VSYNC)tick(m.seq); else if(m.type==D_DONE)seq_done(m.seq); } LOG(6,"the app is gone"); for(;;){ seq_done(X.submits); usleep(100000); } return nullptr; }
-static void*beat(void*){ for(;;){ usleep(50000); if(now()-vsync_last>200000000ull)tick(now()); } return nullptr; } // nothing on the screen: slowly on
-static int start(){ pthread_mutex_lock(&M); for(int i=0;!started&&i<50;i++){ if(!up()||!fences()){ usleep(100000); continue; } DMsg m; memset(&m,0,D_HEAD); m.type=D_DISPLAY; if(!d_send(X.s,m,D_HEAD,nullptr,0)||!d_recv(X.s,m,nullptr)||m.type!=D_HELLO)break; SW=m.w; SH=m.h; HZ=m.hz; DPI=m.dpi; started=true; pthread_t t; pthread_create(&t,0,show,0); pthread_create(&t,0,answers,0); pthread_create(&t,0,beat,0); LOG(4,"display %{public}dx%{public}d at %{public}d Hz",SW,SH,HZ); } bool r=started; pthread_mutex_unlock(&M); if(!r)LOG(6,"no display: socket %{public}d, fences %{public}u",X.s,X.tl); return r?OK:FAIL; }
+  if(!d_send(X.s,m,D_HEAD+m.n*sizeof(DLayer),fds,nf)){
+    if(strict){ pthread_mutex_lock(&M); stopDisplay(); pthread_cond_broadcast(&CV); pthread_mutex_unlock(&M); }
+    else seq_done(f.seq);
+  } for(int i=0;i<nf;i++)close(fds[i]); pthread_mutex_lock(&M); qt++; pthread_cond_broadcast(&CV); } return nullptr; }
+static void tick(u64 host){
+  pthread_mutex_lock(&M);
+  u64 stamp=vsync_clock.next(now(),host);
+  auto f=stamp&&vson?vb:nullptr;
+  auto d=vbd;
+  u32 s=stamp?++vseq:0;
+  pthread_mutex_unlock(&M);
+  if(f)f(s,stamp,d);
+}
+static void*answers(void*){
+  DMsg m; int fd=-1;
+  while(d_recv(X.s,m,&fd)){
+    if(m.type==D_VSYNC){ if(fd>=0)close(fd); tick(m.seq); }
+    else if(m.type==D_PENDING&&strict&&pipelined){
+      pthread_mutex_lock(&M);
+      if(fd>=0&&m.seq){
+        Ticket&t=tickets[m.seq&15];
+        if(t.fd>=0){ t.copies.retire(t.fd); close(t.fd); }
+        t.seq=m.seq; t.fd=fd; fd=-1;
+        issued.finish(m.seq);
+      } else {
+        if(fd>=0){ close(fd); fd=-1; }
+        stopDisplay();
+      }
+      pthread_mutex_unlock(&M);
+    } else if(m.type==D_DONE){
+      if(fd>=0)close(fd);
+      if(strict){ pthread_mutex_lock(&M); present.finish(m.seq); pthread_mutex_unlock(&M); }
+      else seq_done(m.seq);
+    } else if(m.type==D_FAILED){
+      if(fd>=0)close(fd);
+      if(strict){ pthread_mutex_lock(&M); stopDisplay(); pthread_mutex_unlock(&M); }
+    } else if(fd>=0){ close(fd); }
+    fd=-1;
+  }
+  LOG(6,"the app is gone");
+  if(strict){ pthread_mutex_lock(&M); stopDisplay(); pthread_mutex_unlock(&M); return nullptr; }
+  for(;;){ seq_done(X.submits); usleep(100000); }
+  return nullptr;
+}
+static void*beat(void*){ for(;;){ usleep(50000); tick(0); } return nullptr; } // nothing on the screen: slowly on
+static int start(){ pthread_mutex_lock(&M);
+  strict=msh_gpu::strictPresentation(msh_gpu::detect());
+  for(int i=0;!started&&i<50;i++){
+    if(!up()||(!strict&&!fences())){ usleep(100000); continue; }
+    DMsg m; memset(&m,0,D_HEAD); m.type=D_DISPLAY; m.n=strict?2:0;
+    if(!d_send(X.s,m,D_HEAD,nullptr,0)||!d_recv(X.s,m,nullptr)||m.type!=D_HELLO)break;
+    SW=m.w; SH=m.h; HZ=m.hz; DPI=m.dpi; pipelined=strict&&m.n==2; started=true;
+    pthread_t t; pthread_create(&t,0,show,0); pthread_create(&t,0,answers,0); pthread_create(&t,0,beat,0);
+    LOG(4,"display %{public}dx%{public}d at %{public}d Hz (strict=%{public}d pipelined=%{public}d)",SW,SH,HZ,strict,pipelined);
+  }
+  bool r=started; pthread_mutex_unlock(&M);
+  if(!r)LOG(6,"no display: socket %{public}d, fences %{public}u",X.s,X.tl);
+  return r?OK:FAIL;
+}
 #define DEV if(dev)return BAD
 #define LAY(i) if(dev||!(i)||(i)>64||!L[i].used)return BAD; Layer&l=L[i]
 struct Guard { Guard(){ pthread_mutex_lock(&M); } ~Guard(){ pthread_mutex_unlock(&M); } };
@@ -85,8 +168,16 @@ EXPORT int PrepareDisplayLayers(u32 dev,bool&flush){ DEV; Guard g; nstack=0; boo
 EXPORT int GetDisplayCompChange(u32 dev,Vec<u32>&ids,Vec<int>&types){ DEV; Guard g; u32 n=0; for(u32 i=1;i<=64;i++)n+=L[i].wanted_client; ids.resize(n); types.resize(n); n=0; for(u32 i=1;i<=64;i++)if(L[i].wanted_client){ ids.b[n]=i; types.b[n++]=CLIENT; } return OK; }
 EXPORT int Commit(u32 dev,int&fence){ DEV; fence=-1; pthread_mutex_lock(&M); Frame f={}; f.fence=-1; if(use_layer&&nstack){ for(u32 i=0;i<nstack;i++){ Layer&l=L[stack[i]]; PL&p=f.l[f.n]; if(!l.used)continue; p.nb=l.nb; p.dst[0]=l.dst.x; p.dst[1]=l.dst.y; p.dst[2]=l.dst.w; p.dst[3]=l.dst.h; p.crop[0]=l.crop.x; p.crop[1]=l.crop.y; p.crop[2]=l.crop.w?l.crop.w:(int)l.nb.w; p.crop[3]=l.crop.h?l.crop.h:(int)l.nb.h; p.alpha=l.alpha; p.blend=l.blend; p.flags=(l.type==7)|((u32)l.tr&3)<<2; p.color=l.color; f.over[f.n]=l.over; f.fences[f.n++]=l.fence; l.fence=-1; } if(f.n)f.nb=f.l[0].nb; else { pthread_mutex_unlock(&M); return OK; } }
   else if(use_layer&&shown&&L[shown].used&&L[shown].has){ f.nb=L[shown].nb; f.over[0]=L[shown].over; f.fence=L[shown].fence; L[shown].fence=-1; } else if(hasfb){ f.nb=fb; for(u32 i=1;i<=64;i++)if(L[i].used&&L[i].over>f.over[0])f.over[0]=L[i].over; f.fence=fbfence; fbfence=-1; } else { pthread_mutex_unlock(&M); return OK; }
-  while(qh-qt==16)pthread_cond_wait(&CV,&M); f.seq=++X.submits; Qf[qh++&15]=f; if(!frames++)LOG(5,"first frame %{public}ux%{public}u format %{public}u",f.nb.w,f.nb.h,f.nb.fmt); pthread_cond_broadcast(&CV); fence=hand(f.seq); pthread_mutex_unlock(&M); return OK; }
+  while(qh-qt==16)pthread_cond_wait(&CV,&M); f.seq=++X.submits; Qf[qh++&15]=f; if(!frames++)LOG(5,"first frame %{public}ux%{public}u format %{public}u",f.nb.w,f.nb.h,f.nb.fmt); pthread_cond_broadcast(&CV);
+  if(strict){ bool ok=ticket(f.seq,fence); pthread_mutex_unlock(&M); return ok?OK:FAIL; }
+  fence=hand(f.seq); pthread_mutex_unlock(&M); return OK; }
 // the buffer shown before is free once the frame of the latest commit is on the screen
-EXPORT int GetDisplayReleaseFence(u32 dev,Vec<u32>&ids,Vec<int>&fds){ DEV; pthread_mutex_lock(&M); u32 n=0,k[64]; for(u32 i=1;i<=64;i++)if(L[i].used&&L[i].has)k[n++]=i; u64 s=X.submits; ids.resize(n); fds.resize(n); for(u32 i=0;i<n;i++){ ids.b[i]=k[i]; fds.b[i]=hand(s); } pthread_mutex_unlock(&M); return OK; }
+EXPORT int GetDisplayReleaseFence(u32 dev,Vec<u32>&ids,Vec<int>&fds){ DEV; pthread_mutex_lock(&M); u32 n=0,k[64]; for(u32 i=1;i<=64;i++)if(L[i].used&&L[i].has)k[n++]=i; u64 s=X.submits; ids.resize(n); fds.resize(n);
+  if(strict){
+    bool ok=true;
+    for(u32 i=0;i<n;i++){ ids.b[i]=k[i]; fds.b[i]=-1; if(ok)ok=ticket(s,fds.b[i]); }
+    pthread_mutex_unlock(&M); return ok?OK:FAIL;
+  }
+  for(u32 i=0;i<n;i++){ ids.b[i]=k[i]; fds.b[i]=hand(s); } pthread_mutex_unlock(&M); return OK; }
 #define NOPE(n) EXPORT int n(...){ return UNSUPPORTED; }
 NOPE(CreateVirtualDisplay) NOPE(DestroyVirtualDisplay) NOPE(SetVirtualDisplayBuffer) NOPE(FastPresent) NOPE(GetDisplayIdentificationData) NOPE(GetDisplayVCPFeature) NOPE(SetDisplayVCPFeature) NOPE(GetHardwareCursorStats) NOPE(EnableHardwareCursorStats) NOPE(UpdateHardwareCursor) NOPE(SetTunnelLayerBuffer) NOPE(SetTunnelLayerId) NOPE(SetTunnelLayerPosition) NOPE(SetTunnelLayerProperty) NOPE(CommitTunnelLayer) NOPE(SetDisplayOverlayResolution) NOPE(GetLayerColor) NOPE(GetLayerAlpha) NOPE(GetLayerSize) NOPE(GetLayerColorKey) NOPE(GetLayerPalette) NOPE(GetLayerCompression) NOPE(SetLayerReadback) NOPE(InvokeLayerCmd) NOPE(GetDumpInfo) NOPE(UpdateConfig)

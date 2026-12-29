@@ -15,13 +15,13 @@
     <string name="requirements">動作要件</string>
     <string name="what_it_takes_to_run">HarmonyOSを動かすために必要な条件です。</string>
     <string name="chip">チップ</string>
-    <string name="needs_adreno_or_mali">%1$s（必要: AdrenoかMaliのGPU）</string>
+    <string name="needs_adreno_or_mali">%1$s（必要: Adreno・MaliまたはVulkan 1.2+ GPU）</string>
     <string name="needs_12_or_newer">%1$s（必要: 12以上）</string>
     <string name="kernel">カーネル</string>
     <string name="needs_4_19_or_newer">%1$s（必要: 4.19以上）</string>
     <string name="free_space">空き容量</string>
     <string name="needs">%1$s（必要: %2$s以上）</string>
-    <string name="only_adreno_and_mali_are_supported">HarmonyOSの画面を表示できるのは、Adreno（Snapdragon）と、Mali-G310・G610・G710以降のMali・ImmortalisのGPUだけです。</string>
+    <string name="only_adreno_and_mali_are_supported">HarmonyOSの画面を表示するには、Adreno（Snapdragon）、新しいMali・Immortalis、またはVulkan 1.2+対応GPU（Pixel 10のPowerVRなど）が必要です。</string>
     <string name="linux_4_19_or_newer">カーネル4.19以上が必要です。</string>
     <string name="creating_a_container_takes_make">コンテナの作成には%1$sの空きが必要です。先に空きを増やしてください。</string>
     <string name="lift_the_battery_limit">電池の制限を外す</string>

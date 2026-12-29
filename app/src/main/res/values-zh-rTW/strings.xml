@@ -15,13 +15,13 @@
     <string name="requirements">執行需求</string>
     <string name="what_it_takes_to_run">執行 HarmonyOS 需要符合以下條件。</string>
     <string name="chip">晶片</string>
-    <string name="needs_adreno_or_mali">%1$s（需要：Adreno 或 Mali GPU）</string>
+    <string name="needs_adreno_or_mali">%1$s（需要：Adreno、Mali 或 Vulkan 1.2+ GPU）</string>
     <string name="needs_12_or_newer">%1$s（需要：12 或更新版本）</string>
     <string name="kernel">核心</string>
     <string name="needs_4_19_or_newer">%1$s（需要：4.19 或更新版本）</string>
     <string name="free_space">可用空間</string>
     <string name="needs">%1$s（需要：至少 %2$s）</string>
-    <string name="only_adreno_and_mali_are_supported">只有 Adreno（Snapdragon）以及 Mali-G310、G610、G710 及更新的 Mali、Immortalis GPU 才能顯示 HarmonyOS 的畫面。</string>
+    <string name="only_adreno_and_mali_are_supported">需要 Adreno（Snapdragon）、較新的 Mali/Immortalis，或支援 Vulkan 1.2+ 的 GPU（如 Pixel 10 PowerVR）才能顯示 HarmonyOS 的畫面。</string>
     <string name="linux_4_19_or_newer">需要 4.19 或更新版本的核心。</string>
     <string name="creating_a_container_takes_make">建立容器需要 %1$s 可用空間。請先釋放空間。</string>
     <string name="lift_the_battery_limit">解除電池限制</string>

@@ -2,8 +2,15 @@
 #pragma once
 typedef __UINT64_TYPE__ u64; typedef __INT64_TYPE__ i64_; typedef __UINT32_TYPE__ u32; typedef __UINT8_TYPE__ u8;
 #define MSHDISP "/dev/unix/socket/mshdisp"
-enum { D_ALLOC=1, D_FREE, D_DISPLAY, D_SHOW, D_HELLO, D_VSYNC, D_DONE, D_AUDIO, D_VIDEO, D_POWER, D_CAMERA, D_MIC, D_PLAIN, D_VIBRATOR, D_LIGHT };  // D_CAMERA: from then on only CMsg (cam.h); D_VIBRATOR: VibMsg (vib.h)
-//  // D_POWER n: 0 HarmonyOS' screen is on, else off; D_LIGHT n: how bright HarmonyOS wants the panel
+enum { D_ALLOC=1, D_FREE, D_DISPLAY, D_SHOW, D_HELLO, D_VSYNC, D_DONE, D_AUDIO, D_VIDEO, D_POWER, D_CAMERA, D_MIC, D_PLAIN, D_VIBRATOR, D_LIGHT, D_FAILED, D_VULKAN, D_PENDING };  // D_CAMERA: CMsg (cam.h); D_VIBRATOR: VibMsg (vib.h); D_VULKAN: Android Vulkan bridge
+// D_POWER n: 0 HarmonyOS' screen is on, else off; D_LIGHT n: how bright HarmonyOS wants the panel
+// D_ALLOC replies with the actual stride and size allocated by Android's gralloc in m.stride and m.size.
+// D_DISPLAY n=1 waits for acknowledgements; n=2 requests a release sync_file via D_PENDING. D_HELLO confirms mode.
+struct DTimeline {
+    int (*enqueue)(DTimeline*, u64);
+    bool (*release)(DTimeline*, u64, bool);
+    void (*detach)(DTimeline*);
+};
 // D_PLAIN size: memory of so many bytes for a picture that is never shown -> its file. Asked for where the phone has no /dev/dma_heap (kernels before 5.10, which had ION); it lives as long as its files.
 enum { D_MAXL=12, D_META=8192 };
 struct DLayer { u64 ino; int dst[4],crop[4]; float alpha; u32 fmt,flags,color; int fence; float over; };  // flags 1: plain colour, 2: opaque, 4 and 8: quarter turns clockwise, 0 to 3; fence: index of its file or -1; over: how much brighter than an ordinary white the picture's own white is (HDR), 0 or 1: not at all
@@ -12,6 +19,7 @@ struct DMsg { u32 type,n; u64 seq; int w,h,hz,dpi; u32 fmt,stride; u64 usage,siz
 static inline u32 d_bpp(u32 f){ switch(f){ case 0:case 40:return 1; case 3:case 4:case 5:case 6:case 7:case 8:case 9:case 10:case 14:case 15:case 16:case 17:case 18:case 21:case 30:case 31:case 32:case 33:case 41:return 2; case 13:return 3; case 39:return 8; } return 4; }
 // The length of a row as Android's allocator makes it. It avoids multiples of 2048 bytes (its own choice there is much longer), and a buffer whose rows it wants longer cannot be shown.
 static inline u32 d_row(u32 bytes,u32 bpp){ u32 a=bpp==8?512:256,s=(bytes+a-1)&~(a-1); return s&2047?s:s+a; }
+static inline u32 d_pixel_row(u32 bytes,u32 bpp){ u32 a=bpp==8?256:128; return (bytes+a-1)&~(a-1); }
 // Pictures the CPU reads and that are not for composition are never shown directly. Their rows are as long as HarmonyOS expects, multiples of 64 bytes, the least the GPU takes:
 // some programs take a picture for rows without a gap without asking. With longer rows HiShell's icon (512 wide) and that of the tips (small, in a notification) came out as stripes.
 // The GPU's snapshots of windows (read by the CPU, never written by it) must be among them: PixelMap::clone puts the copy, which the CPU writes, into new memory with the row length of the original.
