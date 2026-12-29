@@ -34,7 +34,7 @@ Droidmony可以在Android手机上启动HUAWEI原版的HarmonyOS 7。程序直�
 
 以下是接下来想要实现的内容，没有固定的先后顺序，也欢迎参与。
 
-- **Adreno和Mali以外的GPU。** 搭载Xclipse或PowerVR的手机，以及G57、G68、G77、G78等较旧的Mali GPU（[列表](docs/mali.md)），还无法运行HarmonyOS。
+- **部分GPU。** 搭载Xclipse的手机尚未测试；G57、G68、G77、G78等较旧的Mali GPU（[列表](docs/mali.md)）还无法运行HarmonyOS。Pixel 10（Tensor G5）的PowerVR[正在试验中](docs/powervr.md)。
 - **从AppGallery下载应用。** 它要求提供只有HUAWEI真机才有的证书，因此无法使用。HUAWEI ID可以登录，应用可以通过Droidmony安装 `.hap` 文件。
 - **通话和短信。** 可以显示SIM卡状态，但无法在HarmonyOS中打电话或收发短信。
 - **蓝牙、NFC和定位。**

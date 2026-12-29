@@ -13,6 +13,8 @@
 #include "disp.h"
 #include "timeline.h"
 
+#define WARN(...) __android_log_print(ANDROID_LOG_WARN, "AndroidVk", __VA_ARGS__)
+
 static int cacheDir = -1;
 static pthread_mutex_t cacheLock = PTHREAD_MUTEX_INITIALIZER;
 extern "C" JNIEXPORT void JNICALL Java_moe_n4tsu_ash_Main_pipelineCache(JNIEnv* e, jclass, jstring path) {
@@ -43,15 +45,18 @@ static int rendererCache(int socket) {
 }
 
 extern "C" __attribute__((visibility("default"))) void android_vk_spawn(int s, uint64_t version) {
-    if (version != protocol) return;
+    if (version != protocol) {
+        WARN("worker not started: the container speaks version %llu of the bridge, the app %llu", (unsigned long long)version, (unsigned long long)protocol);
+        return;
+    }
     Dl_info info{};
-    if (!dladdr((void*)android_vk_spawn, &info) || !info.dli_fname) return;
+    if (!dladdr((void*)android_vk_spawn, &info) || !info.dli_fname) { WARN("worker not started: own library not found"); return; }
     const char* slash = strrchr(info.dli_fname, '/');
-    if (!slash || info.dli_fname[0] != '/') return;
+    if (!slash || info.dli_fname[0] != '/') { WARN("worker not started: no folder in %s", info.dli_fname); return; }
     char exe[PATH_MAX];
-    if (snprintf(exe, sizeof exe, "%.*s/libandroidvk.so", int(slash - info.dli_fname), info.dli_fname) >= (int)sizeof exe) return;
+    if (snprintf(exe, sizeof exe, "%.*s/libandroidvk.so", int(slash - info.dli_fname), info.dli_fname) >= (int)sizeof exe) { WARN("worker not started: path too long"); return; }
     posix_spawn_file_actions_t actions;
-    if (posix_spawn_file_actions_init(&actions)) return;
+    if (int e = posix_spawn_file_actions_init(&actions)) { WARN("worker not started: %s", strerror(e)); return; }
     int source = fcntl(s, F_DUPFD_CLOEXEC, 5);
     int r = source < 0 ? errno : posix_spawn_file_actions_adddup2(&actions, source, 3);
     int cache = rendererCache(s);
@@ -69,7 +74,9 @@ extern "C" __attribute__((visibility("default"))) void android_vk_spawn(int s, u
     if (cache >= 0) close(cache);
     int status = 0;
     if (!r) while (waitpid(child, &status, 0) < 0 && errno == EINTR) {}
-    if (r || status) __android_log_print(ANDROID_LOG_WARN, "AndroidVk", "worker error %d status %x", r, status);
+    if (r) WARN("worker %s not started: %s", exe, strerror(r));
+    else if (WIFSIGNALED(status)) WARN("worker ended by signal %d", WTERMSIG(status));
+    else if (status) WARN("worker ended with code %d", WEXITSTATUS(status));
 }
 
 struct AndroidDisplay : DTimeline {

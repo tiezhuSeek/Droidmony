@@ -3,6 +3,7 @@
 #include "wire.h"
 #include <vulkan/vk_icd.h>
 #include "link.h"
+#include "gpu_backend.h"
 
 struct Guard {
     pthread_mutex_t* m;
@@ -57,12 +58,17 @@ static bool attach(int socket, int fd) {
     if (service >= 0 && creator != self) { close(service); service = -1; }
     if (service < 0) {
         int s = d_connect();
-        if (s < 0) return false;
+        if (s < 0) { msh_gpu::logError("Android Vulkan bridge: no connection to the app", strerror(errno)); return false; }
         DMsg m{}; m.type = D_VULKAN; m.seq = protocol;
         Packet reply{}; Files noFiles{};
         pollfd ready{s, POLLIN, 0};
-        if (!d_send(s, m, D_HEAD, nullptr, 0) || poll(&ready, 1, 8000) <= 0 ||
-            !receivePacket(s, reply, noFiles) || reply.result != 0 || noFiles.count) {
+        const char* why = nullptr;
+        if (!d_send(s, m, D_HEAD, nullptr, 0)) why = "the app does not take the request";
+        else if (poll(&ready, 1, 8000) <= 0) why = "Android's worker does not answer within 8 s";
+        else if (!receivePacket(s, reply, noFiles)) why = "Android's worker did not start (logcat, tag AndroidVk)";
+        else if (reply.result != 0 || noFiles.count) why = "Android's worker gave a wrong answer";
+        if (why) {
+            msh_gpu::logError("Android Vulkan bridge", why);
             noFiles.release(); close(s); return false;
         }
         __atomic_store_n(&renderer, reply.transfer == 1 ? self : 0, __ATOMIC_RELEASE);
