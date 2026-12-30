@@ -251,8 +251,12 @@ struct AdpfApi {
     void* (*getManager)() = nullptr;
     void* (*createSession)(void*, const int32_t*, size_t, int64_t) = nullptr;
     int (*reportWork)(void*, int64_t) = nullptr;
+    int (*setThreads)(void*, const int32_t*, size_t) = nullptr;
     void (*closeSession)(void*) = nullptr;
     bool ready = false;
+    std::mutex lock;
+    void* sharedSess = nullptr;
+    std::vector<int32_t> tids;
     void load() {
         static std::once_flag once;
         std::call_once(once, [&] {
@@ -260,10 +264,38 @@ struct AdpfApi {
                 getManager = (decltype(getManager))dlsym(l, "APerformanceHint_getManager");
                 createSession = (decltype(createSession))dlsym(l, "APerformanceHint_createSession");
                 reportWork = (decltype(reportWork))dlsym(l, "APerformanceHint_reportActualWorkDuration");
+                setThreads = (decltype(setThreads))dlsym(l, "APerformanceHint_setThreads");
                 closeSession = (decltype(closeSession))dlsym(l, "APerformanceHint_closeSession");
             }
             ready = getManager && createSession && reportWork && closeSession;
         });
+    }
+    void* attach(int32_t tid) {
+        load();
+        if (!ready) return nullptr;
+        std::lock_guard g(lock);
+        tids.push_back(tid);
+        if (!sharedSess) {
+            if (void* mgr = getManager()) {
+                sharedSess = createSession(mgr, tids.data(), tids.size(), 8333333ll);
+                LOG("AndroidVk ADPF session: %s (tid=%d)", sharedSess ? "active" : "failed", tid);
+            }
+        } else if (setThreads) {
+            setThreads(sharedSess, tids.data(), tids.size());
+        }
+        return sharedSess;
+    }
+    void detach(int32_t tid) {
+        std::lock_guard g(lock);
+        auto it = std::find(tids.begin(), tids.end(), tid);
+        if (it != tids.end()) tids.erase(it);
+        if (!sharedSess) return;
+        if (tids.empty()) {
+            closeSession(sharedSess);
+            sharedSess = nullptr;
+        } else if (setThreads) {
+            setThreads(sharedSess, tids.data(), tids.size());
+        }
     }
 };
 static AdpfApi adpf;
@@ -870,21 +902,13 @@ static void* serve(void* arg) {
         syscall(SYS_sched_setaffinity, 0, sizeof fast, &fast);
     }
     Wire w;
-    if (cache.dir >= 0) {
-        adpf.load();
-        if (adpf.ready) {
-            if (void* mgr = adpf.getManager()) {
-                int32_t tid = (int32_t)syscall(SYS_gettid);
-                w.hintSess = adpf.createSession(mgr, &tid, 1, 8333333ll);
-                LOG("AndroidVk ADPF session: %s (tid=%d)", w.hintSess ? "active" : "failed", tid);
-            }
-        }
-    }
+    int32_t myTid = (int32_t)syscall(SYS_gettid);
+    if (cache.dir >= 0) w.hintSess = adpf.attach(myTid);
     w.shared = (uint8_t*)mmap(nullptr, wireBytes, PROT_READ | PROT_WRITE, MAP_SHARED, c->region, 0);
     close(c->region);
     w.base = (uint8_t*)mmap(nullptr, capacity, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (w.shared != MAP_FAILED && w.base != MAP_FAILED) while (run(w, c->socket)) {}
-    if (w.hintSess && adpf.closeSession) adpf.closeSession(w.hintSess);
+    if (w.hintSess) adpf.detach(myTid);
     w.request.release(); w.reply.release();
     if (w.shared != MAP_FAILED) munmap(w.shared, wireBytes);
     if (w.base != MAP_FAILED) munmap(w.base, capacity);
