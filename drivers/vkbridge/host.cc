@@ -240,7 +240,22 @@ struct Allocation {
 };
 static std::mutex memoryLock;
 static std::unordered_map<VkDeviceMemory, Allocation> allocations;
+static std::vector<VkDeviceMemory> syncMems;
 static std::atomic<uint32_t> syncCount{0};
+static void syncAdd(VkDeviceMemory mem) {
+    syncMems.push_back(mem);
+    syncCount.fetch_add(1, std::memory_order_release);
+}
+static void syncRemove(VkDeviceMemory mem) {
+    for (size_t i = 0; i < syncMems.size(); ++i) {
+        if (syncMems[i] == mem) {
+            syncMems[i] = syncMems.back();
+            syncMems.pop_back();
+            syncCount.fetch_sub(1, std::memory_order_release);
+            return;
+        }
+    }
+}
 
 static int64_t nowNs() {
     timespec ts{};
@@ -497,7 +512,7 @@ struct Wire : Cursor {
             return r ? r : VK_ERROR_MEMORY_MAP_FAILED;
         }
         a.offset = off; a.length = size; a.gpu = p;
-        if (a.needsSync()) syncCount.fetch_add(1, std::memory_order_release);
+        if (a.needsSync()) syncAdd(mem);
         if (a.isDirectCoherent) {
             if (!a.backingCoherent) {
                 auto range = a.alignedRange(mem);
@@ -522,7 +537,7 @@ struct Wire : Cursor {
         } else if (a.automatic()) {
             a.copy(true);
         }
-        if (a.needsSync()) syncCount.fetch_sub(1, std::memory_order_release);
+        if (a.needsSync()) syncRemove(mem);
         a.gpu = nullptr;
         if (!a.direct()) a.pages.reset();
     }
@@ -538,7 +553,10 @@ struct Wire : Cursor {
         std::lock_guard guard(memoryLock);
         VkMappedMemoryRange batch[64];
         uint32_t nb = 0;
-        for (auto& [mem, a] : allocations) {
+        for (VkDeviceMemory mem : syncMems) {
+            auto it = allocations.find(mem);
+            if (it == allocations.end()) continue;
+            auto& a = it->second;
             if (device != a.device || !a.gpu || !a.automatic()) continue;
             if (a.direct()) {
                 if (a.backingCoherent) continue;
@@ -793,7 +811,7 @@ static void after(Wire&, AFreeMemory& a, int64_t) {
     std::lock_guard guard(memoryLock);
     auto it = allocations.find(a.memory);
     if (it != allocations.end()) {
-        if (it->second.needsSync()) syncCount.fetch_sub(1, std::memory_order_release);
+        if (it->second.needsSync()) syncRemove(a.memory);
         allocations.erase(it);
     }
 }
@@ -839,7 +857,7 @@ static void after(Wire& w, ADestroyDevice&, int64_t) {
     std::lock_guard guard(memoryLock);
     for (auto it = allocations.begin(); it != allocations.end();) {
         if (it->second.device == w.device) {
-            if (it->second.needsSync()) syncCount.fetch_sub(1, std::memory_order_release);
+            if (it->second.needsSync()) syncRemove(it->first);
             it = allocations.erase(it);
         } else ++it;
     }
@@ -893,14 +911,19 @@ static bool run(Wire& w, int socket) {
 }
 struct Channel { int socket; int region; };
 static std::atomic<unsigned> workers;
+static void pinVkCluster() {
+    static int g3 = -1;
+    if (g3 < 0) g3 = (access("/sys/devices/system/cpu/cpu8", F_OK) == 0 &&
+                      access("/sys/devices/system/cpu/cpu9", F_OK) != 0) ? 1 : 0;
+    if (g3 == 1) {
+        uint64_t io = 0x030ull; // Tensor G3 cpu4-5 (2x A715), physically isolated from render_service (cpu6-8)
+        syscall(SYS_sched_setaffinity, 0, sizeof io, &io);
+    }
+}
 static void* serve(void* arg) {
     std::unique_ptr<Channel> c((Channel*)arg);
     setpriority(PRIO_PROCESS, 0, -15);
-    uint64_t cpuMask = 0;
-    if (syscall(SYS_sched_getaffinity, 0, sizeof cpuMask, &cpuMask) == 0 && cpuMask == 0x1ffull) {
-        uint64_t fast = 0x1f0ull;
-        syscall(SYS_sched_setaffinity, 0, sizeof fast, &fast);
-    }
+    pinVkCluster();
     Wire w;
     int32_t myTid = (int32_t)syscall(SYS_gettid);
     if (cache.dir >= 0) w.hintSess = adpf.attach(myTid);
@@ -926,6 +949,7 @@ int main(int argc, char** argv) {
         }
     }
     prctl(PR_SET_NAME, "AndroidVk", 0, 0, 0);
+    pinVkCluster();
     constexpr int ctrl = 3;
     fcntl(ctrl, F_SETFD, FD_CLOEXEC);
     if (!sendPacket(ctrl, {protocol, 0, 0, cache.dir >= 0 ? 1ull : 0ull}, {})) return 3;

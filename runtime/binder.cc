@@ -4,9 +4,9 @@
 #include "arena.h"
 i64 fwait(u32*w,u32 v,i64 ns){ u64 ts[2]={(u64)ns/1000000000,(u64)ns%1000000000}; return sc(N_futex,(u64)w,0,v,ns<0?0:(u64)ts); }
 void fwake(u32*w,int n){ sc(N_futex,(u64)w,1,n); }
-void lock(Lock&l){ static_assert(sizeof(u32)==4); u32 me=(u32)sc(N_gettid); for(int i=0;;i++){ u32 z=0; if(__atomic_compare_exchange_n(&l.w,&z,me,false,__ATOMIC_ACQUIRE,__ATOMIC_RELAXED))return; if(i<100){ asm volatile("yield"); continue; }
+void lock(Lock&l){ static_assert(sizeof(u32)==4); u32 me=mypid(); for(int i=0;;i++){ u32 z=0; if(__atomic_compare_exchange_n(&l.w,&z,me,false,__ATOMIC_ACQUIRE,__ATOMIC_RELAXED))return; if(i<256){ asm volatile("yield"); continue; }
     u32 o=z&0x7fffffff; if(!(z&0x80000000)&&!__atomic_compare_exchange_n(&l.w,&z,z|0x80000000,false,__ATOMIC_RELAXED,__ATOMIC_RELAXED))continue;
-    me|=0x80000000; /* others may sleep beside this one, and the owner wakes only one: who has slept wakes the next, whether there is one or not */ if(fwait(&l.w,o|0x80000000,20000000)==-110&&l.w==(o|0x80000000)&&sc(N_kill+1,o,0)==-3){ u32 w=o|0x80000000; if(__atomic_compare_exchange_n(&l.w,&w,me,false,__ATOMIC_ACQUIRE,__ATOMIC_RELAXED))return; } } }  // its owner was killed: take it over
+    me|=0x80000000; /* others may sleep beside this one, and the owner wakes only one: who has slept wakes the next, whether there is one or not */ if(fwait(&l.w,o|0x80000000,20000000)==-110&&l.w==(o|0x80000000)&&sc(N_kill,o,0)==-3){ u32 w=o|0x80000000; if(__atomic_compare_exchange_n(&l.w,&w,me,false,__ATOMIC_ACQUIRE,__ATOMIC_RELAXED))return; } } }  // its owner was killed: take it over
 void unlock(Lock&l){ if(__atomic_exchange_n(&l.w,0,__ATOMIC_RELEASE)&0x80000000)fwake(&l.w,1); }
 static inline u64 tls(){ u64 v; asm("mrs %0,tpidr_el0":"=r"(v)); return v; }
 
@@ -23,18 +23,21 @@ enum{ W_TXN=1,W_DONE,W_NODE,W_DEAD,W_CLEARED,W_WAIT };
 enum{ L_REG=1,L_ENTER=2 };
 
 // ---- this process ---- forgotten in a forked child (the page is wiped), which then is a new binder process, as with the real driver
-struct Local{ u32 pid; Proc*p[3]; int fd[3]; int sock; Lock fl; struct{ u64 id; int fd; }in[1024]; }; static Local*L_;
+struct Local{ u32 pid; Proc*p[3]; int fd[3]; int sock; Lock fl; Thread*tc[3][64]; struct{ u64 id; int fd; }in[1024]; }; static Local*L_;
 static Local*loc(){ if(!L_){ const u64 sz=(sizeof(Local)+4095)&~4095ul; i64 m=sc(N_mmap,0,sz,3,0x22,-1,0); sc(233,m,sz,18); u64 z=0; if(!__atomic_compare_exchange_n((u64*)&L_,&z,(u64)m,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))sc(N_munmap,m,sz); } if(!L_->pid)L_->pid=(u32)sc(N_getpid); return L_; }
 static int procs_new(int ctx,u32 pid){ for(int i=0;i<MAXPROC;i++){ Proc&p=A->proc[i]; if(p.used)continue; memset(&p,0,sizeof p); p.used=true; p.idx=i; p.pid=pid; p.ctx=ctx; p.euid=ids.e; p.todo.init(); p.waiting.n=p.waiting.p=&p.waiting; p.nexth=1; memcpy(p.label,ids.ctx,96); return i; } return -1; }
 struct Sun2{ u16 fam; char p[108]; }; static int sname(u32 pid,int ctx,Sun2&s){ s.fam=1; char*w=s.p; *w++=0; const char*a="msh-binder-"; while(*a)*w++=*a++; u64 v=(u64)pid*4+ctx; u64 inst=A->magic; for(int k=0;k<2;k++){ for(int i=0;i<16;i++)*w++="0123456789abcdef"[(k?inst:v)>>(60-4*i)&15]; } return w-(char*)&s; }
 // An open binder is known by its odd size, not by its number: programs open it more than once, close it, and the number then belongs to something else.
 static const u64 BSIZE=0x6d73686264720ul; static int ctx_real(int fd){ u32 st[32]; if(sc(N_fstat,fd,(u64)st))return -1; u64 z=((u64*)st)[6]-BSIZE; return z<3?(int)z:-1; }
 bool arena_have(); i64 binder_open(int ctx,int fl){ if(!arena_have())return -ENOENT; Local*l=loc(); i64 fd=sc(N_memfd,(u64)"binder",(fl&02000000)?1:0); if(fd<0)return fd; sc(N_ftruncate,fd,BSIZE+ctx); lock(A->l); if(!l->p[ctx]){ int i=procs_new(ctx,l->pid); if(i>=0)l->p[ctx]=&A->proc[i]; } unlock(A->l); if(!l->p[ctx])return -ENOMEM; l->fd[ctx]=(int)fd; void watch_me(u32); watch_me(l->pid); return fd; }
-static int ctx_of(u64 fd){ Local*l=loc(); int n=0,c=-1; for(int i=0;i<3;i++)if(l->p[i]){ n++; c=i; } if(n<2)return c; int k=ctx_real((int)fd); return k>=0&&l->p[k]?k:-1; }
+static int ctx_of(u64 fd,u32 cmd){ Local*l=loc(); int n=0,c=-1; for(int i=0;i<3;i++)if(l->p[i]){ n++; c=i; } if(n<2)return c;
+  if(cmd==0xc0306201u)for(int i=0;i<3;i++)if(l->p[i]&&l->fd[i]==(int)fd)return i;
+  int k=ctx_real((int)fd); if(k>=0&&l->p[k]){ l->fd[k]=(int)fd; return k; } return -1; }
 i64 binder_mmap(u64*x,bool&mine){ mine=false; if(!L_||!L_->pid||(int)x[4]<0)return 0; int i=ctx_real((int)x[4]); if(i>=0&&L_->p[i]){ mine=true; int sock_of(Proc*,int); sock_of(0,0); /* files for us may come as soon as others see the buffer */ Proc*p=L_->p[i]; u64 n=x[1]; if(n>BUFSZ)n=BUFSZ; int f=arena_fd_(); i64 r=sc(N_mmap,x[0],n,1,1|(x[3]&0x100010),f,OFF_DATA+p->idx*BUFSZ); sc(N_close,f); if(r<0&&r>-4096)return r; lock(A->l); p->ubase=r; p->size=n; p->freeasync=n/2; Buf*b=anew<Buf>(); b->freed=true; b->size=n; p->bufs=b; unlock(A->l); return r; } return 0; }
 
 static void tdone(Thread*t){ if(t->done.n)t->ndone++; else qadd(t->todo,&t->done); } // several messages can be sent before the first "sent" is read
 static Thread*me(Proc*p){ u64 t=tls(); Thread**h=&p->th[(t>>12^t>>6)&63]; for(Thread*x=*h;x;x=x->nx)if(x->tp==t)return x; Thread*x=anew<Thread>(); x->p=p; x->tp=t; x->todo.init(); x->done.type=W_DONE; x->nx=*h; *h=x; return x; }
+static Thread*me_fast(Local*l,int c,Proc*p){ u64 t=tls(); Thread**slot=&l->tc[c][(t>>12^t>>6)&63]; Thread*x=__atomic_load_n(slot,__ATOMIC_ACQUIRE); if(x&&__atomic_load_n(&x->p,__ATOMIC_RELAXED)==p&&__atomic_load_n(&x->tp,__ATOMIC_RELAXED)==t)return x; lock(A->l); x=me(p); unlock(A->l); __atomic_store_n(slot,x,__ATOMIC_RELEASE); return x; }
 // A thread's own tokens end with it (a later thread can get the same address); one that has set none has its process'. A call always carries the sender's own, never that of the caller it is just serving.
 static void own(Thread*t){ if((t->otoken||t->oftoken)&&t->otid!=(u32)sc(N_gettid))t->otoken=t->oftoken=0; }
 static void wake(Thread*t){ __atomic_fetch_add(&t->ev,1,__ATOMIC_RELEASE); fwake(&t->ev); }
@@ -77,9 +80,11 @@ static u32 transact(Proc*p,Thread*th,const Td&d,bool reply){ Proc*to=0; Thread*t
   lock(A->l); if(reply){ in=th->stack; if(!in||in->tot!=th){ unlock(A->l); return BR_FAILED; } tt=in->from; if(!tt||tt->p->dead){ in_done(th,in); unlock(A->l); return BR_DEAD_REPLY; } to=tt->p; }
   else { if((u32)d.target){ Ref*r=ref_h(p,(u32)d.target); if(!r||r->strong<=0){ /* a weak reference does not keep the object: it may be gone */ unlock(A->l); return BR_FAILED; } node=r->node; } else node=A->mgr[p->ctx]; if(!node||!node->p||node->p->dead){ unlock(A->l); return BR_DEAD_REPLY; } to=node->p; if(!ow)for(Txn*x=th->stack;x;x=x->tot==th?x->tparent:x->fparent)if(x->from&&x->from->p==to&&x->from!=th){ tt=x->from; break; } }
   if(!to->ubase){ unlock(A->l); return BR_DEAD_REPLY; } u64 dz=(d.dsize+7)&~7ul,oz=(d.osize+7)&~7ul; int ll=!reply&&node->secctx?(int)strlen(p->label)+1:0; if(d.dsize>BUFSZ||d.osize>BUFSZ){ unlock(A->l); return BR_FAILED; } Buf*b=balloc(to,dz+oz+((ll+7)&~7),ow); if(!b){ unlock(A->l); say("msh binder: %d -> %d: no room for %d bytes\n",(u64)p->pid,(u64)to->pid,d.dsize); return BR_FAILED; }
-  to->pins++; Txn*t=anew<Txn>(); if(node)node->strong++; unlock(A->l);
+  to->pins++; Txn*t=anew<Txn>(); if(node)node->strong++;
+  bool small=d.dsize+d.osize+(u64)ll<=512;
+  if(!small)unlock(A->l);
   u8*w=bdata(to,b); if(d.dsize)memcpy(w,(void*)d.data,d.dsize); if(d.osize)memcpy(w+dz,(void*)d.offs,d.osize); if(ll)memcpy(w+dz+oz,p->label,ll);
-  int nf=0; u64*of=(u64*)(w+dz); u32 bad=0; lock(A->l); u64 done=0; for(u64 i=0;i<d.osize/8;i++,done++){ if(of[i]+24>d.dsize||(of[i]&3)){ bad=BR_FAILED; break; } Obj*x=(Obj*)(w+of[i]);
+  int nf=0; u64*of=(u64*)(w+dz); u32 bad=0; if(!small)lock(A->l); u64 done=0; for(u64 i=0;i<d.osize/8;i++,done++){ if(of[i]+24>d.dsize||(of[i]&3)){ bad=BR_FAILED; break; } Obj*x=(Obj*)(w+of[i]);
     if(x->type==T_BINDER||x->type==T_WBINDER){ Node*n=node_get(p,x->h,x->cookie,x->flags,true); Ref*r=ref_for(to,n); bool s=x->type==T_BINDER; ref_inc(r,s,th); x->type=s?T_HANDLE:T_WHANDLE; x->h=r->h; x->cookie=0; }
     else if(x->type==T_HANDLE||x->type==T_WHANDLE){ Node*n; if((u32)x->h){ Ref*r=ref_h(p,(u32)x->h); if(!r||(x->type==T_HANDLE&&r->strong<=0)){ bad=BR_FAILED; break; } n=r->node; } else n=A->mgr[p->ctx]; if(!n){ bad=BR_FAILED; break; } bool s=x->type==T_HANDLE; if(n->p==to){ x->type=s?T_BINDER:T_WBINDER; x->h=n->ptr; x->cookie=n->cookie; if(s)n->strong++; else n->weak++; node_note(n); } else { Ref*r=ref_for(to,n); ref_inc(r,s); x->h=r->h; x->cookie=0; } }
     else if(x->type==T_FD){ x->cookie=((u64)t-ARENA)<<20|(__atomic_add_fetch(&A->ready,1,__ATOMIC_RELAXED)&0xffff)<<4|1; nf++; } // a drawing with many pictures has a file for each
@@ -107,7 +112,7 @@ static i64 do_read(Proc*p,Thread*th,Bwr*b,bool nonblock){ u8*o=(u8*)b->rbuf,*s=o
     // As in the kernel, whether this read may take work of the whole process is decided once, before anything is read: a thread that only fetches the "sent" of a one-way call must not be given a stranger's call on top, it may hold locks that one needs.
     if(first){ pw=!th->stack&&th->looper&&th->todo.empty(); first=false; } if(!th->todo.empty())w=th->todo.h.n; else if(pw&&!p->todo.empty())w=p->todo.h.n;
     if(!w){ if(got){ unlock(A->l); break; } if(nonblock){ unlock(A->l); return -EAGAIN; } th->deferred=false; if(pw){ th->procwork=true; if(!th->waiting){ th->waiting=true; th->wq.p=&p->waiting; th->wq.n=p->waiting.n; p->waiting.n->p=&th->wq; p->waiting.n=&th->wq; p->nwait++; } } unlock(A->l);
-      i64 r=0; for(int i=0;i<60&&__atomic_load_n(&th->ev,__ATOMIC_ACQUIRE)==seen;i++)asm volatile("yield"); if(__atomic_load_n(&th->ev,__ATOMIC_ACQUIRE)==seen)r=fwait(&th->ev,seen); if(th->waiting){ lock(A->l); if(th->waiting){ qdel(&th->wq); th->waiting=false; p->nwait--; } unlock(A->l); } if(r==-EINTR&&__atomic_load_n(&th->ev,__ATOMIC_ACQUIRE)==seen){ b->rdone=s-o; return -EINTR; } first=true; continue; }
+      i64 r=0; for(int i=0;i<200&&__atomic_load_n(&th->ev,__ATOMIC_ACQUIRE)==seen;i++)asm volatile("yield"); if(__atomic_load_n(&th->ev,__ATOMIC_ACQUIRE)==seen)r=fwait(&th->ev,seen); if(th->waiting){ lock(A->l); if(th->waiting){ qdel(&th->wq); th->waiting=false; p->nwait--; } unlock(A->l); } if(r==-EINTR&&__atomic_load_n(&th->ev,__ATOMIC_ACQUIRE)==seen){ b->rdone=s-o; return -EINTR; } first=true; continue; }
     if((u64)(e-s)<80){ unlock(A->l); break; }
     if(w->type==W_NODE){ Node*n=(Node*)w; qdel(w); u64 a=n->ptr,ck=n->cookie; bool st=wanted(n),wk=wantedw(n); auto say4=[&](u32 c){ p32(c); p64(a); p64(ck); got=true; };
       if(wk&&!n->toldw){ n->toldw=n->pendw=true; say4(BR_INCREFS); } if(st&&!n->told){ n->told=n->pend=true; say4(BR_ACQUIRE); } if(!st&&n->told){ n->told=false; say4(BR_RELEASE); } if(!wk){ if(n->toldw){ n->toldw=false; say4(BR_DECREFS); } node_gone(n); } unlock(A->l); continue; }
@@ -142,16 +147,16 @@ void binder_show(){ say("lock held by %d\n",(u64)(A->l.w&0x7fffffff)); for(int i
 
 // ---- tokens ---- who asks, in HarmonyOS' own terms (the interface of /dev/access_token_id, see kernel/ohos/access_tokenid.c)
 struct Pq{ u32 token,op; u8 yes; }; static Perm**pslot(u32 t){ return &A->perm[(t*2654435761u)>>22]; }
-static i64 token_ioctl(u32 c,u64 a){ Local*l=loc(); Thread*th=0; if(l->p[0]){ lock(A->l); th=me(l->p[0]); unlock(A->l); } if(th)own(th); u32 tid=(u32)sc(N_gettid); bool first=tid==l->pid; switch(c&255){ case 1: *(u64*)a=th&&th->otoken?th->otoken:ids.token; return 0; case 3: *(u64*)a=th?th->oftoken:0; return 0; case 2: if(first||!th){ ids.token=*(u64*)a; if(th)th->otoken=0; } else { th->otoken=*(u64*)a; th->otid=tid; } return 0; case 4: if(th){ th->oftoken=*(u64*)a; th->otid=tid; } return 0;
+static i64 token_ioctl(u32 c,u64 a){ Local*l=loc(); Thread*th=l->p[0]?me_fast(l,0,l->p[0]):0; if(th)own(th); u32 tid=(u32)sc(N_gettid); bool first=tid==l->pid; switch(c&255){ case 1: *(u64*)a=th&&th->otoken?th->otoken:ids.token; return 0; case 3: *(u64*)a=th?th->oftoken:0; return 0; case 2: if(first||!th){ ids.token=*(u64*)a; if(th)th->otoken=0; } else { th->otoken=*(u64*)a; th->otid=tid; } return 0; case 4: if(th){ th->oftoken=*(u64*)a; th->otid=tid; } return 0;
   case 5:{ u32*d=(u32*)a; lock(A->l); Perm*p=*pslot(d[0]); while(p&&p->token!=d[0])p=p->nx; if(!p){ p=anew<Perm>(); p->token=d[0]; p->nx=*pslot(d[0]); *pslot(d[0])=p; } unlock(A->l); memcpy(p->bits,d+1,256); return 0; }
   case 6:{ u32 t=*(u32*)a; lock(A->l); Perm**q=pslot(t); while(*q&&(*q)->token!=t)q=&(*q)->nx; if(*q){ Perm*p=*q; *q=p->nx; adel(p); } unlock(A->l); return 0; }
   case 7: case 8:{ Pq*q=(Pq*)a; if(q->op>=2048)return -EINVAL; lock(A->l); Perm*p=*pslot(q->token); while(p&&p->token!=q->token)p=p->nx; i64 r=p?0:(c&255)==8?-ENODATA:0; if(p){ if((c&255)==7)r=p->bits[q->op/32]>>(q->op%32)&1; else if(q->yes)p->bits[q->op/32]|=1u<<(q->op%32); else p->bits[q->op/32]&=~(1u<<(q->op%32)); } unlock(A->l); return r; } } return -ENOTTY; }
 bool binder_ioctl(u64 fd,u32 cmd,u64 arg,i64&r){ u32 ty=cmd>>8&255; if((ty=='A'||ty=='b')&&!arena_have())return false; if(ty=='A'){ u32 n=cmd&255; if(n<1||n>8)return false; r=token_ioctl(cmd,arg); return true; } if(ty!='b')return false;
   if(cmd==0x40086200||cmd==0x40046201||cmd==0x40086201||cmd==0xc0086202||cmd==0x40086203)return false;   // the same letter is used by the kernel's dma-bufs: sync, name, fences out and in
-  Local*l=loc(); int c=ctx_of(fd); if(c<0)return false; Proc*p=l->p[c]; lock(A->l); Thread*th=me(p); unlock(A->l); r=0;
+  Local*l=loc(); int c=ctx_of(fd,cmd); if(c<0)return false; Proc*p=l->p[c]; Thread*th=me_fast(l,c,p); r=0;
   switch(cmd&255){ case 1:{ Bwr*b=(Bwr*)arg; if(b->wsize>b->wdone)r=do_write(p,th,b); if(r){ b->rdone=0; return true; } if(b->rsize>b->rdone)r=do_read(p,th,b,false); return true; }
   case 5: p->maxth=*(int*)arg; return true; case 7: case 13:{ Obj o={}; if((cmd&255)==13)memcpy(&o,(void*)arg,24); lock(A->l); if(A->mgr[c])r=-16; else { Node*n=node_get(p,o.h,o.cookie,o.flags,true); n->strong++; n->told=n->toldw=true; n->secctx=o.flags&0x1000; A->mgr[c]=n; } unlock(A->l); return true; }
-  case 8: lock(A->l); { Thread**h=&p->th[(th->tp>>12^th->tp>>6)&63]; if(!th->stack&&th->todo.empty()){ while(*h!=th)h=&(*h)->nx; *h=th->nx; if(th->done.n)qdel(&th->done); adel(th); } } unlock(A->l); return true; case 9: *(int*)arg=8; return true; case 3: case 6: case 16: return true;
+  case 8: lock(A->l); { u32 bi=(th->tp>>12^th->tp>>6)&63; Thread**h=&p->th[bi]; if(!th->stack&&th->todo.empty()){ if(__atomic_load_n(&l->tc[c][bi],__ATOMIC_RELAXED)==th)__atomic_store_n(&l->tc[c][bi],(Thread*)0,__ATOMIC_RELEASE); while(*h!=th)h=&(*h)->nx; *h=th->nx; if(th->done.n)qdel(&th->done); __atomic_store_n(&th->p,(Proc*)0,__ATOMIC_RELEASE); __atomic_store_n(&th->tp,0ul,__ATOMIC_RELEASE); adel(th); } } unlock(A->l); return true; case 9: *(int*)arg=8; return true; case 3: case 6: case 16: return true;
   case 30: *(u64*)arg=5; return true; case 31: case 32:{ u64*o=(u64*)arg; o[0]=th->token; o[1]=th->ftoken; o[2]=o[3]=0; if((cmd&255)==32)o[4]=th->rpid; return true; } case 33: return true; case 14: case 15:{ if((cmd&255)==15&&(cmd>>16&0x3fff)==8)((u32*)arg)[1]=1; return true; } }
   if(ctx_real((int)fd)<0)return false;   // ctx_of() skips fstat when only one binder context is open; non-binder fds using magic 'b' must pass through to the kernel
   static u32 seen[8]; bool log=true; for(u32&x:seen){ u32 v=__atomic_load_n(&x,__ATOMIC_RELAXED); if(v==cmd){ log=false; break; } if(!v){ u32 z=0; if(__atomic_compare_exchange_n(&x,&z,cmd,false,__ATOMIC_RELAXED,__ATOMIC_RELAXED))break; if(z==cmd){ log=false; break; } } }

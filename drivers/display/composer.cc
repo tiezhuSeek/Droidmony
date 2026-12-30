@@ -126,7 +126,12 @@ struct Guard { Guard(){ pthread_mutex_lock(&M); } ~Guard(){ pthread_mutex_unlock
 EXPORT int RegHotPlugCallback(hot_t cb,void*d){ if(start())return FAIL; if(cb)cb(0,true,d); return OK; }
 EXPORT int RegRefreshCallback(void*,void*){ return OK; } EXPORT int RegHwcEventCallback(void*,void*){ return OK; } EXPORT int RegSeamlessChangeCallback(void*,void*){ return OK; } EXPORT int RegDisplayVBlankIdleCallback(void*,void*){ return OK; }
 EXPORT int RegDisplayVBlankCallback(u32 dev,vblank_t cb,void*d){ DEV; Guard g; vb=cb; vbd=d; pthread_cond_broadcast(&CV); return OK; }
-EXPORT int SetDisplayVsyncEnabled(u32 dev,bool on){ DEV; Guard g; vson=on; pthread_cond_broadcast(&CV); return OK; }
+EXPORT int SetDisplayVsyncEnabled(u32 dev,bool on){
+  DEV; bool chg=false;
+  { Guard g; chg=(vson!=on); vson=on; pthread_cond_broadcast(&CV); }
+  if(chg&&started&&X.s>=0){ DMsg m; memset(&m,0,D_HEAD); m.type=D_VSYNC_CTL; m.n=on?1:0; d_send(X.s,m,D_HEAD,nullptr,0); }
+  return OK;
+}
 EXPORT int WaitForVBlank(u32 dev,u64*ns){ DEV; if(ns)*ns=now(); return OK; }
 EXPORT int InitDisplay(u32 dev){ DEV; return start(); } EXPORT int DeinitDisplay(u32 dev){ DEV; return OK; }
 EXPORT int GetDisplayCapability(u32 dev,Cap&c){ DEV; c.type=1; c.phyw=(u32)(SW*254/(DPI*10)); c.phyh=(u32)(SH*254/(DPI*10)); c.layers=12; c.virt=0; c.wb=false; c.nprop=0; return OK; }

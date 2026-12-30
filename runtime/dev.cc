@@ -16,9 +16,25 @@ static i64 cmdline(const char*g){ const char*e=g+6; while(*e&&*e!='/')e++; if(!e
 // ---- importance of threads ---- HarmonyOS' kernel takes it through /proc/thread-self/sched_qos_ctrl (interface: OpenHarmony, resourceschedule_qos_manager); here it becomes a nice value.
 // A level: background, utility, default, user initiated, deadline request, user interactive, key background. render_service has -8 from its own configuration: nothing goes above it.
 static bool is_qos(const char*g){ int n=strlen(g); return n>22&&eq(g+n-15,"/sched_qos_ctrl"); }
+static bool qos_tail(const char*w){ extern const char*prog; if(!prog)return false; u64 n=strlen(prog),l=strlen(w); return n>=l&&eq(prog+n-l,w); }
 static bool qos_ioctl(u32 cmd,u64 arg,i64&r){ if(((cmd>>8)&255)!=0xcc||!arena_have())return false; r=0; if((cmd&255)==2)return true; if((cmd&255)!=1||((cmd>>16)&0x3fff)<16){ r=-EINVAL; return true; } i32*d=(i32*)arg; u32 tid=d[0]>0?(u32)d[0]:(u32)sc(N_gettid); u8&q=A->qos[tid&65535]; i8&w=A->was[tid&65535];
-  if(d[1]==3){ if(!q)r=-3; else d[3]=q-1; return true; } int to; if(d[1]==1){ static const i8 nice[7]={10,5,0,-3,-6,-8,0}; if((u32)d[2]>6){ r=-EINVAL; return true; } if(q==d[2]+1)return true; if(!q){ i64 k=sc(141,0,tid); if(k<0){ r=-3; return true; } w=(i8)(20-k); } q=(u8)(d[2]+1); to=nice[d[2]]; } else if(d[1]==2){ if(!q)return true; q=0; to=w; } else { r=-EINVAL; return true; }
-  sc(140,0,tid,(u64)(i64)to); return true; }
+  if(d[1]==3){ if(!q)r=-3; else d[3]=q-1; return true; }
+  const bool bgp=noisy_bg(), is_rs=qos_tail("/render_service"), is_dev=qos_tail("/hdf_devhost");
+  int to; u64 aff=0;
+  if(d[1]==1){ static const i8 nice[7]={10,5,0,-3,-6,-10,2}; if((u32)d[2]>6){ r=-EINVAL; return true; } if(q==d[2]+1)return true;
+    if(!q){ i64 k=sc(141,0,tid); if(k<0){ r=-3; return true; } w=(i8)(20-k); }
+    q=(u8)(d[2]+1); to=nice[d[2]];
+    if(bgp){ if(to<5)to=5; aff=0x0ful; }
+    else if(is_rs||is_dev){ if(d[2]>=4&&w<to)to=w; aff=is_rs?0x1c0ul:0x030ul; }
+    else if(d[2]<=1)aff=0x0ful;
+    else if(d[2]>=4&&d[2]<=5)aff=0x1c0ul;
+    else if(d[2]==6)aff=0x0fful;
+    else aff=0x1fful;
+  } else if(d[1]==2){ if(!q)return true; q=0; to=bgp?(w<5?5:w):w; aff=bgp?0x0ful:is_rs?0x1c0ul:is_dev?0x030ul:0x1fful; }
+  else { r=-EINVAL; return true; }
+  sc(140,0,tid,(u64)(i64)to);
+  if(aff&&is_g3())sc(122,tid,8,(u64)&aff);
+  return true; }
 i64 dev_open(const char*g,int fl){ if(pre(g,"/proc/")&&is_qos(g))return arena_have()?sc(N_openat,-100,(u64)"/dev/null",02|(fl&02000000)):-ENOENT; if(pre(g,"/proc/")){ i64 r=cmdline(g); if(r!=-ENOENT)return r; } int ce=(fl&02000000)?1:0; if(pre(g,"/proc/")){ i64 r=attr(g,fl); return r; } if(pre(g,"/sys/fs/selinux/"))return arena_have()?selinux(g+16):-ENOENT; if(eq(g,"/dev/ashmem"))return sc(N_memfd,(u64)"ashmem",ce|2); if(eq(g,"/dev/binder"))return binder_open(0,fl); if(eq(g,"/dev/hwbinder"))return binder_open(1,fl); if(eq(g,"/dev/vndbinder"))return binder_open(2,fl);
   if(eq(g,"/dev/access_token_id"))return sc(N_memfd,(u64)"access_token",ce);
   if(eq(g,"/dev/code_sign"))return sc(N_memfd,(u64)"code_sign",ce);

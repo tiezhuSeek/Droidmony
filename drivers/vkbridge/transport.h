@@ -74,6 +74,38 @@ static bool receivePacket(int socket, Packet& p, Files& f) {
     return true;
 }
 
+#if defined(__aarch64__)
+static inline uint64_t mailboxTicks() {
+    uint64_t v; __asm__ volatile("mrs %0, cntvct_el0" : "=r"(v)); return v;
+}
+static inline uint64_t mailboxFreq() {
+    uint64_t v; __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(v)); return v;
+}
+static inline uint32_t mailboxWait(uint32_t* addr) {
+    uint32_t s = __atomic_load_n(addr, __ATOMIC_ACQUIRE);
+    if (s) return s;
+    for (unsigned i = 0; i < 64; ++i) {
+        __asm__ volatile("yield");
+        s = __atomic_load_n(addr, __ATOMIC_ACQUIRE);
+        if (s) return s;
+    }
+    const uint64_t freq = mailboxFreq();
+    if (freq) {
+        const uint64_t deadline = mailboxTicks() + freq / 5000; // 200 us low-power WFE window
+        while (mailboxTicks() < deadline) {
+            uint32_t v;
+            __asm__ volatile("ldaxr %w0, [%1]" : "=&r"(v) : "r"(addr) : "memory");
+            if (v) {
+                __asm__ volatile("clrex" ::: "memory");
+                return v;
+            }
+            __asm__ volatile("wfe" ::: "memory");
+        }
+    }
+    return __atomic_load_n(addr, __ATOMIC_ACQUIRE);
+}
+#endif
+
 struct alignas(64) Mailbox {
     enum : uint32_t { Open, Waiting, Posted, ViaSocket };
     uint32_t state;
@@ -91,15 +123,17 @@ struct alignas(64) Mailbox {
         return sendPacket(socket, p, f);
     }
     bool receive(int socket, Packet& p, Files& f, unsigned* quick = nullptr) {
+#if defined(__aarch64__)
+        uint32_t s = mailboxWait(&state);
+#else
         uint32_t s = __atomic_load_n(&state, __ATOMIC_ACQUIRE);
         for (unsigned i = 0; !s && i < 1024; ++i) {
-#if defined(__aarch64__)
-            __asm__ volatile("yield");
-#elif defined(__x86_64__)
+#if defined(__x86_64__)
             __asm__ volatile("pause");
 #endif
             s = __atomic_load_n(&state, __ATOMIC_ACQUIRE);
         }
+#endif
         if (!s && __atomic_compare_exchange_n(&state, &s, Waiting, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
             s = Waiting;
         bool ok = false;

@@ -2,7 +2,7 @@
 #pragma once
 typedef __UINT64_TYPE__ u64; typedef __INT64_TYPE__ i64_; typedef __UINT32_TYPE__ u32; typedef __UINT8_TYPE__ u8;
 #define MSHDISP "/dev/unix/socket/mshdisp"
-enum { D_ALLOC=1, D_FREE, D_DISPLAY, D_SHOW, D_HELLO, D_VSYNC, D_DONE, D_AUDIO, D_VIDEO, D_POWER, D_CAMERA, D_MIC, D_PLAIN, D_VIBRATOR, D_LIGHT, D_FAILED, D_VULKAN, D_PENDING };  // D_CAMERA: CMsg (cam.h); D_VIBRATOR: VibMsg (vib.h); D_VULKAN: Android Vulkan bridge
+enum { D_ALLOC=1, D_FREE, D_DISPLAY, D_SHOW, D_HELLO, D_VSYNC, D_DONE, D_AUDIO, D_VIDEO, D_POWER, D_CAMERA, D_MIC, D_PLAIN, D_VIBRATOR, D_LIGHT, D_FAILED, D_VULKAN, D_PENDING, D_VSYNC_CTL };  // D_CAMERA: CMsg (cam.h); D_VIBRATOR: VibMsg (vib.h); D_VULKAN: Android Vulkan bridge
 // D_POWER n: 0 HarmonyOS' screen is on, else off; D_LIGHT n: how bright HarmonyOS wants the panel
 // D_ALLOC replies with the actual stride and size allocated by Android's gralloc in m.stride and m.size.
 // D_DISPLAY n=1 waits for acknowledgements; n=2 requests a release sync_file via D_PENDING. D_HELLO confirms mode.

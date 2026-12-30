@@ -27,6 +27,9 @@ static int load(const char*p,Img&r,bool libc){ i64 fd=openg(p); if(fd<0)return f
   if(isl){ i64 k=sc(N_mmap,m+hi-lo,isl,5,0x12,ifd,0); if(k<0&&k>-4096)return k; if(*(u64*)(m+hi-lo)!=(u64)rt_entry)die("msh: %s was patched for another runtime",p); } if(ifd>=0)sc(N_close,ifd);
   r.entry=r.base+e.entry; r.phnum=e.phnum; sc(N_close,fd); return 0; }
 static bool tail_eq(const char*s,const char*w){ u64 n=strlen(s),l=strlen(w); return n>=l&&eq(s+n-l,w); }
+// Pixel 8 Pro (Tensor G3: 0-3 A510, 4-7 A715, 8 X3) 9-core topology check, independent of current Android cpuset.
+bool is_g3(){ static int k=-1; if(k<0)k=(sc(N_faccessat,-100,(u64)"/sys/devices/system/cpu/cpu8",0)==0&&sc(N_faccessat,-100,(u64)"/sys/devices/system/cpu/cpu9",0)!=0)?1:0; return k==1; }
+bool noisy_bg(){ return prog&&(tail_eq(prog,"/hiview")||tail_eq(prog,"/hilogd")||tail_eq(prog,"/faultloggerd")||tail_eq(prog,"/hiprofilerd")||tail_eq(prog,"/hiprofiler_daemon")||tail_eq(prog,"/bgtaskmgr_service")); }
 // msh ROOT PROGRAM ARGV0 ARGS...   (before ROOT: "T123:" gives the program HarmonyOS' access token 123; a leading '+' of ROOT: started by a HarmonyOS program, the filter is already there; '!': log the calls)
 extern "C" void rt_main(u64*sp){ int argc=(int)sp[0]; char**av=(char**)(sp+1); if(argc==3&&eq(av[1],"-d")){ rootlen=strlen(av[2]); if(rootlen>250)die("path"); memcpy(root,av[2],rootlen+1); daemon_main(); } if(argc==3&&eq(av[1],"-b")){ rootlen=strlen(av[2]); if(rootlen>250)die("path"); memcpy(root,av[2],rootlen+1); if(!arena_look())die("no HarmonyOS here"); rootlen=0; binder_show(); sc(N_exit_group,0); } if(argc<4)die("usage: msh ROOT PROGRAM ARGV0 [ARGS...]"); char*r=av[1]; u64 token=0; if(*r=='T'){ for(r++;*r>='0'&&*r<='9';r++)token=token*10+*r-'0'; if(*r++!=':')die("msh: bad token"); } bool inherited=*r=='+'; if(inherited)r++; if(*r=='!'){ trace=1; r++; } bool first=*r=='1'; if(first)r++;
   rootlen=strlen(r); if(rootlen>=255||r[0]!='/')die("msh: bad root"); memcpy(root,r,rootlen+1);
@@ -34,10 +37,13 @@ extern "C" void rt_main(u64*sp){ int argc=(int)sp[0]; char**av=(char**)(sp+1); i
   // Some Androids (Xiaomi's) hold an app that is just starting to the larger cores; what it starts meanwhile stays there, so all of HarmonyOS would share five cores of eight. All of them again: Android's kernel decides
   if(!inherited){ u64 all=~0ul; sc(122,0,8,(u64)&all); }
   prog=av[2];
-  { u64 mask=0; if(sc(123,0,8,(u64)&mask)>=0&&mask==0x1fful){
-      if(tail_eq(prog,"/render_service")||tail_eq(prog,"/hdf_devhost")){ u64 fast=0x1f0ul; sc(122,0,8,(u64)&fast); }
-      else if(tail_eq(prog,"/hiview")||tail_eq(prog,"/hilogd")||tail_eq(prog,"/faultloggerd")||tail_eq(prog,"/hiprofilerd")||tail_eq(prog,"/hiprofiler_daemon")||tail_eq(prog,"/bgtaskmgr_service")){ u64 slow=0x0ful; sc(122,0,8,(u64)&slow); }
-    } }
+  if(is_g3()){
+    if(tail_eq(prog,"/render_service")){ u64 ui=0x1c0ul; sc(122,0,8,(u64)&ui); }
+    else if(tail_eq(prog,"/hdf_devhost")){ u64 io=0x030ul; sc(122,0,8,(u64)&io); }
+    else if(noisy_bg()||(tail_eq(prog,"/sa_main")&&argc>3&&(eq(av[3],"cloudkit_service")||eq(av[3],"cloudfileservice")))){
+      u64 slow=0x0ful; sc(122,0,8,(u64)&slow); sc(140,0,0,5);
+    }
+  }
   Img m,in; in.entry=0; int e=load(av[2],m,false); if(e)die("msh: %s: error %d",av[2],(u64)(i64)-e); if(m.interp[0]&&(e=load(m.interp,in,true)))die("msh: %s: error %d",m.interp,(u64)(i64)-e);
   int gc=argc-3; u64 nv=1+gc+1+ne+1+na*2; u64*v=(u64*)(((u64)__builtin_alloca(nv*8+32)+15)&~15ul); u64*w=v; *w++=gc; for(int i=0;i<gc;i++)*w++=(u64)av[3+i]; *w++=0; for(int i=0;i<ne;i++)*w++=(u64)ev[i]; *w++=0;
   for(int i=0;i<na;i++){ u64 k=aux[i*2],x=aux[i*2+1]; if(k==3)x=m.phdr; else if(k==5)x=m.phnum; else if(k==7)x=in.entry?in.base:0; else if(k==9)x=m.entry; else if(k==31)x=(u64)av[2]; else if(k>=11&&k<=14)x=0; else if(k==23)x=0; *w++=k; *w++=x; }

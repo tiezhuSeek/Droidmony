@@ -14,5 +14,6 @@ static inline bool pre(const char*s,const char*p){ while(*p)if(*s++!=*p++)return
 void say(const char*f,...);                       // %s %d %x (64 bit)
 [[noreturn]] void die(const char*f,...);
 extern char root[256]; extern int rootlen; extern int trace;
+bool is_g3(); bool noisy_bg();
 extern "C" i64 rt_sys(u64*x);                     // x[0..18] of the caller; the answer goes to x0
 int install_filter(); void install_sigsys();

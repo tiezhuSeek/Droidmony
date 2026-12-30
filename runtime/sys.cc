@@ -81,7 +81,7 @@ static i64 setid_(long nr,u64*x){ auto one=[](u32&d,u64 v){ if((u32)v!=~0u)d=(u3
 // would inherit it: advertising and push would go before the home screen, which asks for -10 to -15 itself, before the pictures (-8) and the sound.
 static bool runs(const char*w){ extern const char*prog; int n=strlen(prog),l=strlen(w); return n>=l&&eq(prog+n-l,w); }
 static bool urgent(){ return runs("/hdf_devhost")||runs("/render_service"); }
-static i64 rank(u64 which,u64 who,i32 v){ if(v<-15&&!urgent())v=ids.e>=10000?-10:-5; else if(v<-15&&runs("/render_service"))v=-15; return sc(140,which,who,(u64)(i64)v); } // a driver's or compositor's threads ask for themselves, and briefly
+static i64 rank(u64 which,u64 who,i32 v){ if(noisy_bg()){ if(v<5)v=5; } else if(v<-15&&!urgent())v=ids.e>=10000?-10:-5; else if(v<-15&&runs("/render_service"))v=-15; return sc(140,which,who,(u64)(i64)v); } // a driver's or compositor's threads ask for themselves, and briefly
 static i64 real_time(u64 tid,u32 how,i64 r){ how&=0xff; if(r==-EPERM&&(how==1||how==2)&&urgent())sc(140,0,tid,(u64)(i64)-15); return r==-EPERM||r==-13?0:r; }
 static i64 setid(long nr,u64*x){ const bool was=ids.e>=10000; i64 r=setid_(nr,x); if(!was&&ids.e>=10000&&sc(141,0,0)>20)sc(140,0,0,0); task_note(); return r; } // an app begins like any other
 struct Ucred{ u32 pid,uid,gid; }; static void fix_cred(Ucred*c){ if(Task*t=task_find(c->pid)){ c->uid=t->uid; c->gid=t->gid; } c->pid=(u32)seen_pid(c->pid); }
@@ -154,7 +154,12 @@ static i64 go(u64*x){ long nr=x[8]; if(i64 r;from_cwd(x,r))return r; switch(nr){
   // A program's own seccomp filter is accepted but not installed: it would judge this runtime's calls instead of the program's. Asking without a filter must fail like
   // Linux does (EFAULT = "available"); ArkWeb's page process ends itself at once when the sandbox looks unavailable.
   case 167:{ int o=(int)x[0]; if(o==22)return x[1]==2&&!x[2]?-14:0; if(o==38)return 0; if(o==23||o==24||o==47||o==28||o==8||o==35)return o==23?1:0; if(o==27)return 0;
-    if(o==15&&x[1]){ const char*nm=(const char*)x[1]; int nl=strlen(nm); bool fast=(nl>=10&&eq(nm+nl-10,"sceneboard"))||(nl>=11&&eq(nm+nl-11,"hmos.camera")); if(fast){ u64 m=0; if(sc(123,0,8,(u64)&m)>=0&&m==0x1fful){ u64 big=0x1f0ul; sc(122,0,8,(u64)&big); } } }
+    if(o==15&&x[1]&&is_g3()){ const char*nm=(const char*)x[1]; int nl=strlen(nm);
+      bool fast=(nl>=10&&eq(nm+nl-10,"sceneboard"))||(nl>=11&&eq(nm+nl-11,"hmos.camera"));
+      bool bg=(nl>=10&&eq(nm+nl-10,"clouddrive"))||(nl>=15&&eq(nm+nl-15,"edialibrarydata"))||(nl>=15&&eq(nm+nl-15,"cloudkit_servic"))||(nl>=15&&eq(nm+nl-15,"cloudfileservic"));
+      if(fast){ u64 ui=0x1c0ul; sc(122,0,8,(u64)&ui); }
+      else if(bg){ u64 slow=0x0ful; sc(122,0,8,(u64)&slow); sc(140,0,0,5); }
+    }
     return sc(167,x[0],x[1],x[2],x[3],x[4]); } case 277: return x[0]==1&&!x[2]?-14:0;
   // Android does not let an app listen to the kernel's network news (netlink groups): the socket stays silent instead, questions asked on it are still answered
   case 200:{ i64 q; if(net_bind(x,false,q))return q; q=with_sun(nr,x,1,2); if(q==-13||q==-1){ int dom=0; u32 l=4; if(!sc(209,x[0],1,39,(u64)&dom,(u64)&l)&&dom==16)return 0; } return q; } case 203:{ i64 r; if(net_bind(x,true,r))return r; return with_sun(nr,x,1,2); } case 206:{ i64 r; if(net_send(x,r))return r; } return x[4]?with_sun(nr,x,4,5):sc(206,x[0],x[1],x[2],x[3],0,0);
