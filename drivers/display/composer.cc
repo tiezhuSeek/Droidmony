@@ -169,7 +169,14 @@ EXPORT int GetDisplayCompChange(u32 dev,Vec<u32>&ids,Vec<int>&types){ DEV; Guard
 EXPORT int Commit(u32 dev,int&fence){ DEV; fence=-1; pthread_mutex_lock(&M); Frame f={}; f.fence=-1; if(use_layer&&nstack){ for(u32 i=0;i<nstack;i++){ Layer&l=L[stack[i]]; PL&p=f.l[f.n]; if(!l.used)continue; p.nb=l.nb; p.dst[0]=l.dst.x; p.dst[1]=l.dst.y; p.dst[2]=l.dst.w; p.dst[3]=l.dst.h; p.crop[0]=l.crop.x; p.crop[1]=l.crop.y; p.crop[2]=l.crop.w?l.crop.w:(int)l.nb.w; p.crop[3]=l.crop.h?l.crop.h:(int)l.nb.h; p.alpha=l.alpha; p.blend=l.blend; p.flags=(l.type==7)|((u32)l.tr&3)<<2; p.color=l.color; f.over[f.n]=l.over; f.fences[f.n++]=l.fence; l.fence=-1; } if(f.n)f.nb=f.l[0].nb; else { pthread_mutex_unlock(&M); return OK; } }
   else if(use_layer&&shown&&L[shown].used&&L[shown].has){ f.nb=L[shown].nb; f.over[0]=L[shown].over; f.fence=L[shown].fence; L[shown].fence=-1; } else if(hasfb){ f.nb=fb; for(u32 i=1;i<=64;i++)if(L[i].used&&L[i].over>f.over[0])f.over[0]=L[i].over; f.fence=fbfence; fbfence=-1; } else { pthread_mutex_unlock(&M); return OK; }
   while(qh-qt==16)pthread_cond_wait(&CV,&M); f.seq=++X.submits; Qf[qh++&15]=f; if(!frames++)LOG(5,"first frame %{public}ux%{public}u format %{public}u",f.nb.w,f.nb.h,f.nb.fmt); pthread_cond_broadcast(&CV);
-  if(strict){ bool ok=ticket(f.seq,fence); pthread_mutex_unlock(&M); return ok?OK:FAIL; }
+  if(strict){
+    bool ok=ticket(f.seq,fence);
+    // Cap in-flight pipeline depth to 3 frames so fast producers (e.g. 120Hz UI over 60Hz camera)
+    // cannot stuff 8-12 frames ahead into SurfaceFlinger/GPU and create 150-300ms input lag.
+    if(ok&&pipelined&&canExport&&f.seq>3)ok=present.wait(M,f.seq-3);
+    pthread_mutex_unlock(&M);
+    return ok?OK:FAIL;
+  }
   fence=hand(f.seq); pthread_mutex_unlock(&M); return OK; }
 // the buffer shown before is free once the frame of the latest commit is on the screen
 EXPORT int GetDisplayReleaseFence(u32 dev,Vec<u32>&ids,Vec<int>&fds){ DEV; pthread_mutex_lock(&M); u32 n=0,k[64]; for(u32 i=1;i<=64;i++)if(L[i].used&&L[i].has)k[n++]=i; u64 s=X.submits; ids.resize(n); fds.resize(n);

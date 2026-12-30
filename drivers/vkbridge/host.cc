@@ -459,7 +459,7 @@ struct Wire : Cursor {
             if (outFile && *outFile >= 0 && !reply.put(*outFile)) { close(*outFile); ok = false; }
         }
         if (r != VK_SUCCESS && r != VK_INCOMPLETE && r != VK_PIPELINE_COMPILE_REQUIRED) {
-            if (r < 0 && r != -11) WARN("%s returned %lld", opNames[op], (long long)r);
+            if (r < 0 && r != -11 && r != VK_ERROR_OUT_OF_POOL_MEMORY) WARN("%s returned %lld", opNames[op], (long long)r);
             return;
         }
         if (!handles.empty() || !removed.empty()) {

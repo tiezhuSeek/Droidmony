@@ -2,7 +2,7 @@
 // the bell curve from left to right; two pixels are read at once by asking between them
 layout(local_size_x=8,local_size_y=8) in;
 layout(set=5,binding=0) uniform sampler2D src; layout(set=5,binding=1,rgba8) uniform writeonly image2D dst;
-layout(push_constant) uniform P { vec4 from; ivec2 size; ivec2 taps; vec2 sigma; vec2 look; vec4 mask; ivec2 at; int flip; } p;
+layout(push_constant) uniform P { vec4 from; ivec2 size; ivec2 taps; vec2 sigma; vec2 look; vec4 mask; ivec2 at; int flip; int pad; vec2 scale; } p;
 void main(){ ivec2 o=ivec2(gl_GlobalInvocationID.xy); if(any(greaterThanEqual(o,p.size)))return; vec2 c=vec2(o)+.5,px=1/vec2(textureSize(src,0)); float k=-.5/(p.sigma.x*p.sigma.x),n=1,m=float(p.size.x)-.5,dd=exp(2.0*k),st=exp(k),g=1.0; vec4 s=textureLod(src,c*px,0);
  for(int i=1;i<=p.taps.x;i+=2){ g*=st; st*=dd; float a=g; g*=st; st*=dd; float b=g; float w=a+b,d=float(i)+b/max(w,1e-6); s+=w*(textureLod(src,vec2(min(c.x+d,m),c.y)*px,0)+textureLod(src,vec2(max(c.x-d,.5),c.y)*px,0)); n+=2*w; }
  imageStore(dst,o,s/n); }

@@ -9,7 +9,7 @@ static inline Schedule schedule(Time now, Time beat, Time period, Time last, int
         Time ideal = 1000000000ull / (unsigned)hz;
         if (displayPeriod >= 4000000ull && displayPeriod <= 25000000ull)
             period = displayPeriod;
-        else if (period > ideal + ideal / 64 || period < ideal - ideal / 64)
+        else if (period < ideal - ideal / 64 || period > 35000000ull)
             period = ideal;
     }
     const auto align = [&](Time t) { return beat + (t > beat ? (t - beat + period - 1) / period : 0) * period; };
